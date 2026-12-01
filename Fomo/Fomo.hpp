@@ -1084,6 +1084,7 @@ struct VoiceGroup
   // notes that are already sounding.
   std::array<PitchEnv, Lanes> pitchEnv{};
   std::array<int, Lanes> note{};
+  std::array<int, Lanes> channel{};  // MIDI channel of the note
   std::array<bool, Lanes> gate{};    // key currently held
   std::array<bool, Lanes> active{};  // still producing sound
   std::array<std::uint64_t, Lanes> age{};
@@ -1659,7 +1660,7 @@ struct Fomo
   // --------------------------------------------------------------------
   // Voice allocation: retrigger > free lane > oldest released > oldest.
   // --------------------------------------------------------------------
-  std::pair<int, int> allocate(int midiNote) noexcept
+  std::pair<int, int> allocate(int midiNote, int ch) noexcept
   {
     int freeG = -1, freeL = -1;
     int relG = -1, relL = -1;
@@ -1673,7 +1674,8 @@ struct Fomo
       for(int l = 0; l < Lanes; ++l)
       {
         const auto sl = std::size_t(l);
-        if(grp.active[sl] && grp.gate[sl] && grp.note[sl] == midiNote)
+        if(grp.active[sl] && grp.gate[sl] && grp.note[sl] == midiNote
+           && grp.channel[sl] == ch)
           return {g, l};  // retrigger the same key
 
         if(!grp.active[sl])
@@ -1709,7 +1711,7 @@ struct Fomo
   }
 
   void noteOn(
-      int midiNote, float vel, const OpParamSet& ops, const Matrix& matrix,
+      int midiNote, int ch, float vel, const OpParamSet& ops, const Matrix& matrix,
       float indexLimit) noexcept
   {
     // The pitch envelope is per-voice and retriggers inside VoiceGroup::noteOn,
@@ -1724,20 +1726,21 @@ struct Fomo
         break;
       }
 
-    const auto [g, l] = allocate(midiNote);
+    const auto [g, l] = allocate(midiNote, ch);
     groups[std::size_t(g)].noteOn(
         l, midiNote, vel, sr, ops, matrix, indexLimit, stamp++);
+    groups[std::size_t(g)].channel[std::size_t(l)] = ch;
 
     if(wasSilent)
       lfo.retrigger();
   }
 
-  void noteOff(int midiNote) noexcept
+  void noteOff(int midiNote, int ch) noexcept
   {
     for(auto& grp : groups)
       for(int l = 0; l < Lanes; ++l)
         if(grp.active[std::size_t(l)] && grp.gate[std::size_t(l)]
-           && grp.note[std::size_t(l)] == midiNote)
+           && grp.note[std::size_t(l)] == midiNote && grp.channel[std::size_t(l)] == ch)
           grp.noteOff(l);
   }
 
@@ -1769,35 +1772,6 @@ struct Fomo
     const Routing routing = computeRouting(matrix);
     const float indexLimit = inputs.index_limit.value;
 
-    // --- MIDI.
-    // NOTE: every event is applied at the start of the block, so note timing
-    // is quantised to the buffer size. For sample-accurate rendering, sort by
-    // the message timestamp and split the render loop into segments.
-    for(const auto& msg : inputs.midi)
-    {
-      if(msg.bytes.size() < 3)
-        continue;
-
-      const unsigned char status = msg.bytes[0] & 0xF0;
-      const unsigned char d1 = msg.bytes[1] & 0x7F;
-      const unsigned char d2 = msg.bytes[2] & 0x7F;
-
-      switch(status)
-      {
-        case 0x90:
-          if(d2 > 0)
-            noteOn(d1, float(d2) / 127.f, ops, matrix, indexLimit);
-          else
-            noteOff(d1);
-          break;
-        case 0x80:
-          noteOff(d1);
-          break;
-        default:
-          break;
-      }
-    }
-
     const float pegAtk = inputs.peg_attack.value;
     const float pegDcy = inputs.peg_decay.value;
     const float pegDepth = inputs.peg_depth.value;
@@ -1823,21 +1797,55 @@ struct Fomo
     // In pieces of the size prepared for the modulator buffers: a host may
     // run a larger block than it announced in prepare()
     const int piece = int(pitchBuf.size());
-    for(int pos = 0; piece > 0 && pos < frames;)
-    {
-      const int n = std::min(piece, frames - pos);
-      // --- Global modulators, one pass for the piece
-      for(int f = 0; f < n; ++f)
+    int pos = 0;
+    auto renderUntil = [&](int end) {
+      if(piece <= 0)
+        pos = end;
+      while(pos < end)
       {
-        const float l = lfo.tick(lfoRate, lfoShape, lfoDelay, sr);
-        lfoBuf[std::size_t(f)] = l;
-        // LFO pitch only; each voice folds in its own pitch envelope.
-        pitchBuf[std::size_t(f)] = std::exp2(l * lfoPitch / 12.f);
+        const int n = std::min(piece, end - pos);
+        // --- Global modulators, one pass for the piece
+        for(int f = 0; f < n; ++f)
+        {
+          const float l = lfo.tick(lfoRate, lfoShape, lfoDelay, sr);
+          lfoBuf[std::size_t(f)] = l;
+          // LFO pitch only; each voice folds in its own pitch envelope.
+          pitchBuf[std::size_t(f)] = std::exp2(l * lfoPitch / 12.f);
+        }
+        for(auto& g : groups)
+          g.render(buf + pos, n, bp);
+        pos += n;
       }
-      for(auto& g : groups)
-        g.render(buf + pos, n, bp);
-      pos += n;
+    };
+
+    // --- MIDI, sample-accurate: render up to each message, then apply it
+    for(const auto& msg : inputs.midi)
+    {
+      if(msg.bytes.size() < 3)
+        continue;
+      renderUntil(std::clamp(int(msg.timestamp), pos, frames));
+
+      const unsigned char status = msg.bytes[0] & 0xF0;
+      const int ch = msg.bytes[0] & 0x0F;
+      const unsigned char d1 = msg.bytes[1] & 0x7F;
+      const unsigned char d2 = msg.bytes[2] & 0x7F;
+
+      switch(status)
+      {
+        case 0x90:
+          if(d2 > 0)
+            noteOn(d1, ch, float(d2) / 127.f, ops, matrix, indexLimit);
+          else
+            noteOff(d1, ch);
+          break;
+        case 0x80:
+          noteOff(d1, ch);
+          break;
+        default:
+          break;
+      }
     }
+    renderUntil(frames);
 
     const float gain = inputs.gain.value;
     for(int f = 0; f < frames; ++f)

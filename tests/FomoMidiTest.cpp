@@ -114,3 +114,50 @@ TEST_CASE("FoMo plays a block larger than prepared, allocating nothing", "[synth
   REQUIRE(a->outL.size() == b->outL.size());
   CHECK(b->outL == a->outL);
 }
+
+TEST_CASE("FoMo lets go of a note on its own channel only", "[synthimi][fomo]")
+{
+  auto rig = std::make_unique<Rig>();
+  rig->on(60, 0);
+  rig->on(60, 1);
+  rig->run(0.1);
+  rig->off(60, 1);
+  // The release is 0.4 s; the note on channel 1 sustains
+  CHECK(rig->run(2.) > 1e-3);
+  rig->off(60, 0);
+  CHECK(rig->run(3.) < 1e-5);
+}
+
+TEST_CASE("FoMo plays its notes at their timestamps", "[synthimi][fomo]")
+{
+  auto rig = std::make_unique<Rig>(256, 256);
+  rig->on(60, 0, 100);
+  rig->tick(256);
+  for(int i = 0; i < 100; i++)
+    REQUIRE(rig->outL[std::size_t(i)] == 0.f);
+  float after = 0.f;
+  for(int i = 100; i < 256; i++)
+    after = std::max(after, std::abs(rig->outL[std::size_t(i)]));
+  CHECK(after > 1e-3);
+}
+
+TEST_CASE("FoMo renders a block with notes as the same blocks cut at the notes",
+          "[synthimi][fomo]")
+{
+  auto whole = std::make_unique<Rig>(256, 256);
+  auto cut = std::make_unique<Rig>(256, 256);
+  whole->on(60);
+  whole->on(67, 0, 40);
+  whole->off(60, 0, 200);
+  whole->tick(256);
+
+  cut->on(60);
+  cut->tick(40);
+  cut->on(67);
+  cut->tick(160);
+  cut->off(60);
+  cut->tick(56);
+
+  REQUIRE(whole->outL.size() == cut->outL.size());
+  CHECK(whole->outL == cut->outL);
+}
