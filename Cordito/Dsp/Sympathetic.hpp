@@ -175,12 +175,21 @@ struct SympBank
     keyCount = n;
   }
 
-  void keysOff(int channel) noexcept
+  //! Every key of a channel let go, as by their note-offs
+  void keysOff(int channel, bool pedal) noexcept
   {
     int n = 0;
     for(int i = 0; i < keyCount; i++)
-      if(const Key k = keys[std::size_t(i)]; k.channel != channel)
-        keys[std::size_t(n++)] = k;
+    {
+      Key k = keys[std::size_t(i)];
+      if(k.channel == channel)
+      {
+        if(!pedal)
+          continue;
+        k.pedal = true;
+      }
+      keys[std::size_t(n++)] = k;
+    }
     keyCount = n;
   }
 

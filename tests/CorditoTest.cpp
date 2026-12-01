@@ -2712,3 +2712,165 @@ TEST_CASE("Cordito: Spread moved on a held note neither clicks nor brings back a
     }
   }
 }
+
+TEST_CASE("Cordito: the MIDI edges: MPE manager, Mono channels, the pedal, CC121",
+          "[synthimi][cordito]")
+{
+  const double a3 = 220.;
+  auto pitchOf = [](Rig& rig, const Params& p, double expected) {
+    rig.run(0.2, p);
+    return estimateF0(rig.run(0.3, p), rig.fs, expected);
+  };
+
+  SECTION("The manager channel's bend moves the notes of the member channels")
+  {
+    Params p = plain(Engine::Pluck);
+    p.bendRange = 48.;
+    Rig rig;
+    rig.on(57, 100, p, 1);
+    // Half way up on the manager channel: a semitone, at the 2 semitones of
+    // its default range
+    wheel(rig, 0.5, p, 0);
+    const double moved = a3 * std::exp2(1. / 12.);
+    const double f = pitchOf(rig, p, moved);
+    INFO(f << " Hz, " << cents(f, moved) << " cents");
+    CHECK(std::abs(cents(f, moved)) < 3.);
+    // With the member's own, at its range
+    wheel(rig, 1. / 48., p, 1);
+    const double both = a3 * std::exp2(2. / 12.);
+    CHECK(std::abs(cents(pitchOf(rig, p, both), both)) < 3.);
+    // A member's bend leaves the notes of the manager channel alone
+    Rig other;
+    other.on(57, 100, p, 0);
+    wheel(other, 0.5, p, 1);
+    CHECK(std::abs(cents(pitchOf(other, p, a3), a3)) < 3.);
+  }
+
+  SECTION("Mono goes back to a key with the channel it was played on")
+  {
+    Params p = plain(Engine::Bow);
+    p.playMode = PlayMode::Mono;
+    Rig rig;
+    rig.on(57, 100, p, 1);
+    rig.on(64, 100, p, 2);
+    wheel(rig, 1., p, 1);
+    rig.off(64, p, 2);
+    const auto& v = rig.s->voice(0);
+    CHECK(v.note == 57);
+    CHECK(v.channel == 1);
+    const double up = a3 * std::exp2(p.bendRange * (16383. / 8192. - 1.) / 12.);
+    CHECK(std::abs(cents(pitchOf(rig, p, up), up)) < 5.);
+    // A note-off on another channel is not this key's
+    rig.off(57, p, 2);
+    CHECK(v.held);
+    // All notes off on channel 2 leaves channel 1's keys
+    rig.on(60, 100, p, 2);
+    rig.send(0xB2, 123, 0, p);
+    CHECK(v.note == 57);
+    CHECK(v.channel == 1);
+    CHECK(v.held);
+  }
+
+  SECTION("All notes off leaves the notes the pedal holds")
+  {
+    Params p = plain(Engine::Pluck);
+    p.release = 0.05;
+    Rig rig;
+    rig.send(0xB0, 64, 127, p);
+    rig.on(60, 100, p);
+    rig.send(0xB0, 123, 0, p);
+    const auto& v = rig.s->voice(0);
+    CHECK(v.sustained);
+    auto l = rig.run(1., p);
+    CHECK(rms(l, rig.fs, 0.9, 1.) > 1e-2);
+    rig.send(0xB0, 64, 0, p);
+    rig.run(1., p);
+    CHECK(rig.s->activeVoices() == 0);
+    // Without the pedal, it lets go of them at once
+    rig.on(60, 100, p);
+    rig.send(0xB0, 123, 0, p);
+    rig.run(1., p);
+    CHECK(rig.s->activeVoices() == 0);
+  }
+
+  SECTION("Reset all controllers: the wheel, the pressure and the pedal")
+  {
+    Params p = plain(Engine::Pluck);
+    p.release = 0.05;
+    Rig rig;
+    rig.on(57, 100, p);
+    wheel(rig, 1., p);
+    rig.send(0xD0, 100, 0, p);
+    rig.send(0xA0, 57, 90, p);
+    rig.send(0xB0, 64, 127, p);
+    rig.off(57, p);
+    const auto& v = rig.s->voice(0);
+    REQUIRE(v.sustained);
+    REQUIRE(v.hasPolyPressure);
+    rig.run(0.05, p);
+    rig.send(0xB0, 121, 0, p);
+    CHECK(!v.hasPolyPressure);
+    CHECK(!v.sustained);
+    CHECK(!v.held);
+    // The pedal is up for the next notes too
+    rig.on(57, 100, p);
+    rig.off(57, p);
+    CHECK(!v.sustained);
+    rig.run(0.1, p);
+    CHECK(v.pressure < 1e-3);
+    rig.run(1., p);
+    CHECK(rig.s->activeVoices() == 0);
+    rig.on(57, 100, p);
+    CHECK(std::abs(cents(pitchOf(rig, p, a3), a3)) < 3.);
+  }
+
+  SECTION("A note waiting for a voice, let go under the pedal, sounds held by it")
+  {
+    Params p = plain(Engine::Pluck);
+    p.voices = 1;
+    p.release = 0.05;
+    p.sanitize();
+    Rig rig;
+    rig.send(0xB0, 64, 127, p);
+    rig.on(60, 100, p);
+    rig.run(0.05, p);
+    rig.on(62, 100, p);
+    const auto& v = rig.s->voice(0);
+    REQUIRE(v.state == Voice::State::Stealing);
+    REQUIRE(v.pending);
+    rig.off(62, p);
+    rig.run(0.05, p);
+    CHECK(v.state == Voice::State::Active);
+    CHECK(v.note == 62);
+    CHECK(v.sustained);
+    const auto l = rig.run(0.5, p);
+    CHECK(rms(l, rig.fs, 0.4, 0.5) > 1e-2);
+    rig.send(0xB0, 64, 0, p);
+    rig.run(1., p);
+    CHECK(rig.s->activeVoices() == 0);
+
+    // Released under the pedal, then the pedal up before its voice was
+    // free: it never starts
+    rig.send(0xB0, 64, 127, p);
+    rig.on(60, 100, p);
+    rig.run(0.05, p);
+    rig.on(62, 100, p);
+    rig.off(62, p);
+    rig.send(0xB0, 64, 0, p);
+    rig.off(60, p);
+    rig.run(1., p);
+    CHECK(rig.s->activeVoices() == 0);
+    // And all notes off under the pedal keeps it waiting, held by it
+    rig.send(0xB0, 64, 127, p);
+    rig.on(60, 100, p);
+    rig.run(0.05, p);
+    rig.on(62, 100, p);
+    rig.send(0xB0, 123, 0, p);
+    rig.run(0.05, p);
+    CHECK(v.note == 62);
+    CHECK(v.sustained);
+    rig.send(0xB0, 64, 0, p);
+    rig.run(1., p);
+    CHECK(rig.s->activeVoices() == 0);
+  }
+}
