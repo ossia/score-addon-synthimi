@@ -7,7 +7,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <memory>
 #include <vector>
@@ -307,4 +309,37 @@ TEST_CASE("Kabang plays a pitched sample to its end", "[synthimi][kabang]")
   INFO("sound from " << first << " to " << last);
   // As long as the sample, give or take the stretcher's window
   CHECK(last - first > frames - 600);
+}
+
+// Timing, so not run by ctest: run it alone, on an idle machine. The first
+// output frame of a pitched note needs a window of input, about a thousand
+// frames: handed to the stretcher one at a time, a note's first block cost
+// 2.6 times a steady one (Debug build), in chunks 1.2 times.
+TEST_CASE("Kabang starts a pitched note without a spike", "[.perf][synthimi][kabang]")
+{
+  using clock = std::chrono::steady_clock;
+  Sample mono(1, rate);
+  std::vector<double> first, steady;
+  for(int run = 0; run < 50; run++)
+  {
+    Rig<kbng::Kabang> rig;
+    rig.load(rig.synth->inputs.s1, mono);
+    rig.synth->inputs.s1.pitch.value = 1.5f;
+    rig.synth->inputs.s1.amp_env_enable.value = false;
+    rig.note(0x90, 38, 100);
+    for(int b = 0; b < 40; b++)
+    {
+      const auto t0 = clock::now();
+      rig.render(block);
+      const double us
+          = std::chrono::duration<double, std::micro>(clock::now() - t0).count();
+      (b == 0 ? first : steady).push_back(us);
+    }
+  }
+  std::sort(first.begin(), first.end());
+  std::sort(steady.begin(), steady.end());
+  const double ratio = first[first.size() / 2] / steady[steady.size() / 2];
+  INFO("first block " << first[first.size() / 2] << " us, steady "
+                      << steady[steady.size() / 2] << " us");
+  CHECK(ratio < 1.8);
 }
