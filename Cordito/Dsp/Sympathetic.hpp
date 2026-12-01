@@ -63,12 +63,14 @@ struct SympBank
   //! The mean square under which a string is retuned at once: nothing is
   //! heard of it (-100 dB)
   static constexpr double kSilent = 1e-10;
-  //! The keys held down, the last one pressed first: what the "(follow)"
-  //! tunings are built on
+  //! The keys held down, by the hand or by the sustain pedal, the last one
+  //! pressed first: what the "(follow)" tunings are built on. A chord the
+  //! pedal holds rings in its strings as one held by the hand does.
   struct Key
   {
     int note = -1;
     int channel = 0;
+    bool pedal = false; //!< Let go under the pedal, which holds it
   };
   static constexpr int kMaxKeys = 8;
   std::array<Key, kMaxKeys> keys{};
@@ -117,11 +119,29 @@ struct SympBank
 
   // Releasing a key retunes nothing: the strings ring on as they are, and
   // the next key pressed is what takes strings from the released ones
-  void keyOff(int note, int channel) noexcept
+  void keyOff(int note, int channel, bool pedal) noexcept
   {
     int n = 0;
     for(int i = 0; i < keyCount; i++)
-      if(const Key k = keys[std::size_t(i)]; k.note != note || k.channel != channel)
+    {
+      Key k = keys[std::size_t(i)];
+      if(k.note == note && k.channel == channel)
+      {
+        if(!pedal)
+          continue;
+        k.pedal = true;
+      }
+      keys[std::size_t(n++)] = k;
+    }
+    keyCount = n;
+  }
+
+  //! The pedal of a channel up: the keys it held are let go
+  void pedalUp(int channel) noexcept
+  {
+    int n = 0;
+    for(int i = 0; i < keyCount; i++)
+      if(const Key k = keys[std::size_t(i)]; !k.pedal || k.channel != channel)
         keys[std::size_t(n++)] = k;
     keyCount = n;
   }

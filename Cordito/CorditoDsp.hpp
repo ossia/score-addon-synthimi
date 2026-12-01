@@ -276,12 +276,15 @@ public:
         {
           cs.sustain = d2 >= 64;
           if(!cs.sustain)
+          {
+            symp.pedalUp(ch);
             for(auto& v : voices)
               if(v.channel == ch && v.sustained)
               {
                 v.sustained = false;
                 release(v, p);
               }
+          }
         }
         else if(d1 == 120)
         {
@@ -659,7 +662,7 @@ private:
     // Always: a note-off arriving after a switch from Mono must not let a
     // later one glide back to a key that is not held any more
     ossia::remove_erase(monoStack, note);
-    symp.keyOff(note, ch);
+    symp.keyOff(note, ch, channels[std::size_t(ch)].sustain);
 
     bool voice0Done = false;
     if(p.playMode != PlayMode::Poly)

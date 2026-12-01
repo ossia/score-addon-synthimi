@@ -2286,6 +2286,62 @@ TEST_CASE("Cordito: any port value, any MIDI: finite, bounded, no allocation", "
   CHECK(g_allocs == 0);
 }
 
+TEST_CASE("Cordito: (follow) counts the keys the pedal holds as held", "[synthimi][cordito]")
+{
+  // The same chord, held by the hand or by the pedal, then E: the strings
+  // the chord rings in are its own in both
+  auto play = [](bool pedal, std::vector<double>& atE, std::vector<double>& after) {
+    Params p = following(SympTuning::MajorFollow);
+    Rig rig;
+    if(pedal)
+      rig.send(0xB0, 64, 127, p);
+    for(int n : {48, 52, 55})
+      rig.on(n, 100, p);
+    rig.run(0.3, p);
+    if(pedal)
+      for(int n : {48, 52, 55})
+        rig.off(n, p);
+    rig.run(0.1, p);
+    rig.on(64, 100, p);
+    rig.run(0.1, p);
+    atE = tuned(rig);
+    // The pedal up lets go of what it held; the hand lets go of the same
+    if(pedal)
+      rig.send(0xB0, 64, 0, p);
+    else
+      for(int n : {48, 52, 55})
+        rig.off(n, p);
+    CHECK(rig.s->sympathetic().keyCount == 1);
+    rig.run(0.1, p);
+    rig.on(57, 100, p);
+    rig.run(0.1, p);
+    after = tuned(rig);
+  };
+  std::vector<double> handE, handAfter, pedalE, pedalAfter;
+  play(false, handE, handAfter);
+  play(true, pedalE, pedalAfter);
+  for(int n : {48, 52, 55})
+    CHECK(has(handE, n));
+  CHECK(pedalE == handE);
+  CHECK(pedalAfter == handAfter);
+
+  // A key played again under the pedal is held by the hand again
+  {
+    Params p = following(SympTuning::OctavesFollow);
+    Rig rig;
+    rig.send(0xB0, 64, 127, p);
+    rig.on(48, 100, p);
+    rig.off(48, p);
+    rig.on(48, 100, p);
+    rig.send(0xB0, 64, 0, p);
+    CHECK(rig.s->sympathetic().keyCount == 1);
+    // On another channel, the pedal of this one holds nothing
+    rig.on(50, 100, p, 1);
+    rig.off(50, p, 1);
+    CHECK(rig.s->sympathetic().keyCount == 1);
+  }
+}
+
 TEST_CASE("Cordito: what (follow) costs to give out its strings", "[synthimi][cordito][.bench]")
 {
   // The worst case: every string in use and ringing, low, at a high rate,
