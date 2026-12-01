@@ -86,6 +86,7 @@ voice& sampler::trigger()
     ptr->rubberBand->reset();
   ptr->position = 0;
   ptr->read_position = 0;
+  ptr->played_out = false;
   voices.push_back(ptr);
   return *ptr;
 }
@@ -129,39 +130,62 @@ void sampler::process_frame(voice& v, double& out_l, double& out_r)
 
   auto penv = v.pitch_adsr();
 
-  auto read_one_frame = [&] {
-    if(v.read_position < sf.frames)
-    {
-      samples[0] = sf.data[0][v.read_position];
-      samples[1] = mono ? 0.f : sf.data[1][v.read_position];
-      v.read_position++;
-    }
-    else
-    {
-      v.amp_adsr.release();
-      v.pitch_adsr.release();
-      v.filt_adsr.release();
-      samples[0] = 0.f;
-      samples[1] = 0.f;
-    }
+  auto end_of_sample = [&] {
+    v.amp_adsr.release();
+    v.pitch_adsr.release();
+    v.filt_adsr.release();
+    v.played_out = true;
   };
 
   // Process pitch envelope
-  if((v.pitch_envelope || v.pitch != 1.) && v.stretched)
-  {
+  const bool pitched = (v.pitch_envelope || v.pitch != 1.) && v.stretched;
+  if(pitched)
     v.rubberBand->setPitchScale(
         pitch_scale(v.pitch, penv, v.pitch_amount, v.pitch_envelope, v.pitch_track));
 
-    while(v.rubberBand->available() == 0)
+  if(v.played_out)
+  {
+    // Nothing left of the sample: the envelopes' release, on silence
+  }
+  else if(pitched)
+  {
+    // The stretcher's output lags its input: past the end of the sample it is
+    // told there is no more, and gives what it still holds before the end
+    for(;;)
     {
-      read_one_frame();
-      v.rubberBand->process(in_arr, 1, false);
+      const int available = v.rubberBand->available();
+      if(available > 0)
+      {
+        v.rubberBand->retrieve(in_arr, 1);
+        break;
+      }
+      if(available < 0)
+      {
+        end_of_sample();
+        break;
+      }
+      if(v.read_position < sf.frames)
+      {
+        samples[0] = sf.data[0][v.read_position];
+        samples[1] = mono ? 0.f : sf.data[1][v.read_position];
+        v.read_position++;
+        v.rubberBand->process(in_arr, 1, false);
+      }
+      else
+      {
+        v.rubberBand->process(in_arr, 0, true);
+      }
     }
-    v.rubberBand->retrieve(in_arr, 1);
+  }
+  else if(v.read_position < sf.frames)
+  {
+    samples[0] = sf.data[0][v.read_position];
+    samples[1] = mono ? 0.f : sf.data[1][v.read_position];
+    v.read_position++;
   }
   else
   {
-    read_one_frame();
+    end_of_sample();
   }
 
   double ld = samples[0];
@@ -197,7 +221,7 @@ void sampler::sample_to_2(int frames, double** buffers)
     }
     v.position += frames;
 
-    bool finished = v.amp_envelope ? v.amp_adsr.done() : v.read_position >= sf.frames;
+    bool finished = v.amp_envelope ? v.amp_adsr.done() : v.played_out;
     if(!finished)
     {
       ++it;

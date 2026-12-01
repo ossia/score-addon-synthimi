@@ -53,6 +53,8 @@ struct voice
   //! Whether this note goes through rubberBand: decided at its start, as the
   //! stretcher may arrive while it plays
   bool stretched{};
+  //! All of the sample has come out
+  bool played_out{};
 };
 
 struct sampler

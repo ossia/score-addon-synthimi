@@ -281,3 +281,30 @@ TEST_CASE("Kabang releases the filter envelope at the end of the sample", "[synt
   REQUIRE(channel.sample.voices.size() == 1);
   CHECK(channel.sample.voices.front()->filt_adsr.released());
 }
+
+// The stretcher gives its output with a delay: the voice plays until what was
+// read of the sample has come out, the end of the sample included.
+TEST_CASE("Kabang plays a pitched sample to its end", "[synthimi][kabang]")
+{
+  constexpr int frames = rate / 4;
+  Sample mono(1, frames);
+  Rig<kbng::Kabang> rig;
+  auto& channel = rig.synth->inputs.s1;
+  rig.load(channel, mono);
+  channel.amp_env_enable.value = false;
+  channel.pitch.value = 2.f;
+  rig.note(0x90, 38, 100);
+  rig.render(frames * 2);
+
+  std::size_t first = 0, last = 0;
+  for(std::size_t i = 0; i < rig.l.size(); i++)
+    if(std::abs(rig.l[i]) > 1e-3)
+    {
+      if(first == 0)
+        first = i;
+      last = i;
+    }
+  INFO("sound from " << first << " to " << last);
+  // As long as the sample, give or take the stretcher's window
+  CHECK(last - first > frames - 600);
+}
