@@ -2874,3 +2874,39 @@ TEST_CASE("Cordito: the MIDI edges: MPE manager, Mono channels, the pedal, CC121
     CHECK(rig.s->activeVoices() == 0);
   }
 }
+
+TEST_CASE("Cordito: Symp. Bend bends the lowest strings over the whole Bend Range",
+          "[synthimi][cordito]")
+{
+  for(double rate : {44100., 48000., 96000.})
+  {
+    INFO("rate " << rate);
+    Params p = bending(SympTuning::Drone, true);
+    p.sympRoot = 24;
+    p.bendRange = 48.;
+    Rig rig{rate};
+    const auto& bank = rig.s->sympathetic();
+    rig.on(36, 110, p);
+    rig.run(0.3, p);
+    wheel(rig, -1., p);
+    rig.run(0.2, p);
+    REQUIRE(bank.bend == -48.);
+    REQUIRE(bank.count > 0);
+    for(int i = 0; i < bank.count; i++)
+    {
+      const auto& s = bank.strings[std::size_t(i)];
+      const double f = 440. * std::exp2((s.note - 48. - 69.) / 12.);
+      const double w = kTwoPi * f / rig.fs;
+      const double want = rig.fs / f - phaseDelay(s.loss.response(w), w);
+      INFO("string " << s.note << " at " << f << " Hz: " << s.cur << " samples for " << want);
+      CHECK(std::abs(s.cur / want - 1.) < 1e-9);
+    }
+    // Finite, bounded, and it comes back
+    const auto l = mono(rig, 0.5, p);
+    CHECK(allFinite(l));
+    wheel(rig, 0., p);
+    rig.run(0.2, p);
+    for(int i = 0; i < bank.count; i++)
+      CHECK(bank.strings[std::size_t(i)].cur == bank.strings[std::size_t(i)].d);
+  }
+}

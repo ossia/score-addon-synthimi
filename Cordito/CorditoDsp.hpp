@@ -191,13 +191,21 @@ public:
     if(prepared && r == fs)
       return;
     fs = r;
-    const int needed = int(fs / kMinF0) + 16;
-    lineSize = 1;
-    while(lineSize < needed)
-      lineSize <<= 1;
+    auto pow2 = [](int n) {
+      int size = 1;
+      while(size < n)
+        size <<= 1;
+      return size;
+    };
+    lineSize = pow2(int(fs / kMinF0) + 16);
+    // Symp. Bend takes the sympathetic strings down from the lowest note by
+    // the widest bend: their lines are long enough for it, and the bend
+    // never stops at their end
+    sympLineSize = pow2(int(fs / kMinBentF0) + 16);
 
-    const std::size_t lines = std::size_t(kMaxVoices) * 4 + kMaxSymp;
-    pool.assign(lines * std::size_t(lineSize), 0.f);
+    const std::size_t lines = std::size_t(kMaxVoices) * 4;
+    pool.assign(
+        lines * std::size_t(lineSize) + std::size_t(kMaxSymp) * std::size_t(sympLineSize), 0.f);
     std::size_t k = 0;
     for(auto& v : voices)
     {
@@ -208,8 +216,10 @@ public:
       }
       v = resetVoice(v);
     }
-    for(auto& s : symp.strings)
-      s.line.attach(pool.data() + (k++) * std::size_t(lineSize), lineSize);
+    for(std::size_t i = 0; i < symp.strings.size(); i++)
+      symp.strings[i].line.attach(
+          pool.data() + lines * std::size_t(lineSize) + i * std::size_t(sympLineSize),
+          sympLineSize);
     symp.count = 0;
     symp.tuning = SympTuning::Off;
     symp.root = -1;
@@ -491,7 +501,7 @@ private:
   static constexpr double kFingerAmp = 1.1;
 
   double fs = 48000.;
-  int lineSize = 0;
+  int lineSize = 0, sympLineSize = 0;
   ossia::float_vector pool;
   std::array<Voice, kMaxVoices> voices{};
   std::array<ChannelState, 16> channels{};
@@ -517,8 +527,6 @@ private:
   //! its own channel's expression
   ossia::static_vector<int, 128> monoStack;
   static constexpr int monoKey(int note, int ch) noexcept { return ch * 128 + note; }
-  //! MPE gives the manager channel's bend 2 semitones by default
-  static constexpr double kManagerBendRange = 2.;
   //! The bank is shared while bends are per channel: it takes the bend of
   //! the channel that last played a note or moved its wheel
   int sympBendChannel = 0;

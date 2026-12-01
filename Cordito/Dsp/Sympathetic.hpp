@@ -99,7 +99,9 @@ struct SympBank
   {
     for(auto& s : strings)
     {
-      s.line.clear();
+      // One that has no note is cleared when it is given one
+      if(s.note >= 0.)
+        clearFor(s, s.note);
       s.loss.y = 0.;
       s.dc.x1 = s.dc.y1 = 0.;
     }
@@ -310,6 +312,8 @@ struct SympBank
 
   //! The delay of a string at the bank's bend. Its loss filter stays the one
   //! of its own note: only its delay at the bent pitch is taken off the loop.
+  //! The lines are long enough for the widest bend (kMinBentF0): the clamp
+  //! is a backstop.
   double bent(const SympString& s) const noexcept
   {
     const double f
@@ -341,10 +345,12 @@ struct SympBank
     }
   }
 
-  //! Mean square of what travels in a string's loop
+  //! Mean square of what travels in a string's loop, over a period of its
+  //! own note at most: bent down, a low string's loop is up to 18 times
+  //! longer, and every string is measured when a key wants one
   static double loudness(const SympString& s) noexcept
   {
-    const int n = s.m + 2;
+    const int n = std::min(s.m, int(s.d)) + 2;
     double e = 0.;
     for(int k = 1; k <= n; k++)
     {
@@ -448,7 +454,7 @@ struct SympBank
       kept[std::size_t(victim)] = true;
       if(victim >= count || (!s.retune && quietest < kSilent))
       {
-        s.line.clear();
+        clearFor(s, want[std::size_t(j)]);
         tune(s, want[std::size_t(j)]);
         s.gain = 1.;
         s.retune = false;
@@ -547,7 +553,7 @@ struct SympBank
       }
       else
       {
-        s.line.clear();
+        clearFor(s, note);
         tune(s, note);
         s.gain = 1.;
         s.retune = false;
@@ -572,9 +578,9 @@ struct SympBank
   }
 
   //! A string out of use, silent
-  static void stop(SympString& s) noexcept
+  void stop(SympString& s) noexcept
   {
-    s.line.clear();
+    clearFor(s, s.note);
     s.loss.y = 0.;
     s.dc.x1 = s.dc.y1 = 0.;
     s.note = s.next = -1.;
@@ -594,7 +600,7 @@ struct SympBank
           stop(s);
         else
         {
-          s.line.clear();
+          clearFor(s, s.next);
           tune(s, s.next);
           s.gain = 1.;
           s.retune = false;
@@ -605,6 +611,16 @@ struct SympBank
     else
       s.gain = std::min(1., s.gain + fadeStep);
     return y * s.gain;
+  }
+
+  //! Clears what a string on `note` reads of its line, at any bend. A line
+  //! holds the lowest string bent down by the widest bend: clearing all of
+  //! it at every retuning would cost a string at the top of the keyboard
+  //! as much as one at the bottom.
+  void clearFor(SympString& s, double note) noexcept
+  {
+    const double lowest = 440. * std::exp2((note - kMaxBendRange - kManagerBendRange - 69.) / 12.);
+    s.line.clearLast(int(rate / std::max(lowest, kMinBentF0)) + 8);
   }
 
   void tick(double in, double level, double& l, double& r) noexcept
