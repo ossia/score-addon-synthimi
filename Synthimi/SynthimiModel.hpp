@@ -119,7 +119,8 @@ struct Voice
     {
       unison[i].pitch = pitch + 1. * rng.uniform() * (i / 16.);
       unison[i].ampl = ampl * ((16. - i) / 16.);
-      unison[i].pan = rng.uniform() / 8. + (0.5 - 1. / 8.);
+      // Left gets pan, right 1 - pan: centred on 0.5, as wide as before
+      unison[i].pan = 0.5 + (rng.uniform() - 0.5) / 8.;
     }
   }
 

@@ -142,3 +142,31 @@ TEST_CASE("Synthimi leaves the global rand() sequence alone", "[synthimi]")
   CHECK(rig->run(0.05) > 1e-3);
   CHECK(std::rand() == expected);
 }
+
+TEST_CASE("Synthimi spreads its unison voices around the centre", "[synthimi]")
+{
+  auto rig = std::make_unique<Rig>();
+  rig->s.inputs.unison.value = 16;
+  double sum = 0., lo = 1., hi = 0.;
+  int count = 0;
+  for(int n = 0; n < 64; n++)
+  {
+    rig->on(60);
+    rig->block();
+    for(auto& u : rig->s.voices.active.back().unison)
+    {
+      sum += u.pan;
+      lo = std::min(lo, u.pan);
+      hi = std::max(hi, u.pan);
+      count++;
+    }
+    rig->off(60);
+    rig->run(1.);
+  }
+  const double mean = sum / count;
+  INFO("pan mean " << mean << " in [" << lo << ", " << hi << "]");
+  CHECK(std::abs(mean - 0.5) < 0.01);
+  CHECK(lo < 0.5);
+  CHECK(hi > 0.5);
+  CHECK(std::abs((0.5 - lo) - (hi - 0.5)) < 0.01);
+}
