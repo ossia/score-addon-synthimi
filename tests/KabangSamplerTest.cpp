@@ -343,3 +343,50 @@ TEST_CASE("Kabang starts a pitched note without a spike", "[.perf][synthimi][kab
                       << steady[steady.size() / 2] << " us");
   CHECK(ratio < 1.8);
 }
+
+namespace
+{
+//! The largest step between two successive samples in [from, to)
+double largest_step(const std::vector<double>& x, std::size_t from, std::size_t to)
+{
+  double step = 0.;
+  for(std::size_t i = std::max<std::size_t>(from, 1); i < to && i < x.size(); i++)
+    step = std::max(step, std::abs(x[i] - x[i - 1]));
+  return step;
+}
+}
+
+// A ninth hit while eight voices sound takes the oldest: it fades out
+// instead of being cut. A sine starting at 0 makes no step of its own.
+TEST_CASE("Kabang fades out the voice a hit steals", "[synthimi][kabang]")
+{
+  Sample mono(1, rate);
+  Rig<kbng::Kabang> rig;
+  auto& channel = rig.synth->inputs.s1;
+  rig.load(channel, mono);
+  channel.amp_env_enable.value = false;
+  for(int i = 0; i < 8; i++)
+  {
+    rig.note(0x90, 38, 127);
+    rig.render(277);
+  }
+  REQUIRE(channel.sample.voices.size() == 8);
+  const auto steal = rig.l.size();
+  const double steady = largest_step(rig.l, steal - 2000, steal);
+  rig.note(0x90, 38, 127);
+  rig.render(2000);
+  const double at_steal = largest_step(rig.l, steal - 1, steal + 2000);
+  INFO("largest step: " << steady << " before, " << at_steal << " at the steal");
+  CHECK(at_steal < 1.5 * steady);
+  // The oldest is gone once faded, the eight newest play
+  CHECK(channel.sample.voices.size() == 8);
+
+  // Hits faster than the fade: still eight at most, once the fades are over
+  for(int i = 0; i < 4; i++)
+  {
+    rig.note(0x90, 38, 127);
+    rig.render(16);
+  }
+  rig.render(block * 4);
+  CHECK(channel.sample.voices.size() == 8);
+}

@@ -8,7 +8,7 @@ namespace kbng
 sampler::sampler(halp::soundfile_view<float>& sf)
     : sf{sf}
 {
-  for(int i = 0; i < max_voices; i++)
+  for(int i = 0; i < pool_size; i++)
     available_voices.push_back(&voice_pool[i]);
 }
 
@@ -63,15 +63,33 @@ void sampler::install(stretchers& made, double rate) noexcept
   // given back is left in `made`
   if(rate != prepared_rate || has_stretchers())
     return;
-  for(int i = 0; i < max_voices; i++)
+  for(int i = 0; i < pool_size; i++)
     voice_pool[i].rubberBand = std::move(made[i]);
 }
 
 voice& sampler::trigger()
 {
+  // Every voice sounding: the oldest fades out over 3 ms, cut it would click
+  int sounding = 0;
+  for(voice* v : voices)
+    sounding += !v->fading;
+  if(sounding >= max_voices)
+  {
+    for(voice* v : voices)
+    {
+      if(!v->fading)
+      {
+        v->fading = true;
+        v->fade = 1.;
+        break;
+      }
+    }
+  }
+
   voice* ptr{};
   if(BOOST_UNLIKELY(available_voices.empty()))
   {
+    // A second hit while the last one taken still fades out: that one goes
     ptr = voices.front();
     voices.erase(voices.begin());
   }
@@ -80,6 +98,8 @@ voice& sampler::trigger()
     ptr = available_voices.back();
     available_voices.pop_back();
   }
+  ptr->fading = false;
+  ptr->fade = 1.;
 
   ptr->stretched = ptr->rubberBand != nullptr;
   if(ptr->stretched)
@@ -206,8 +226,14 @@ void sampler::process_frame(voice& v, double& out_l, double& out_r)
   // 3. Process
   filter(v, in_arr_d);
 
-  out_l += ld * volume;
-  out_r += rd * volume;
+  double gain = volume;
+  if(v.fading)
+  {
+    gain *= v.fade;
+    v.fade = std::max(0., v.fade - 1. / (0.003 * sf.rate));
+  }
+  out_l += ld * gain;
+  out_r += rd * gain;
 }
 
 void sampler::sample_to_2(int frames, double** buffers)
@@ -232,7 +258,8 @@ void sampler::sample_to_2(int frames, double** buffers)
     }
     v.position += frames;
 
-    bool finished = v.amp_envelope ? v.amp_adsr.done() : v.played_out;
+    bool finished = (v.amp_envelope ? v.amp_adsr.done() : v.played_out)
+                    || (v.fading && v.fade <= 0.);
     if(!finished)
     {
       ++it;
