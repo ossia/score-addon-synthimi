@@ -149,6 +149,11 @@ struct Voice
 
   void stop();
 
+  //! MIDI channel of its note-on, whose pedal holds it
+  int channel{};
+  //! Let go under the pedal, which holds it until it is let up
+  bool sustained{false};
+
   // If we do pitch bend we'll have to know where I guess
   Subvoice main;
   Subvoice unison[16];
@@ -310,6 +315,12 @@ public:
   using tick = halp::tick;
   void operator()(halp::tick t);
   void process_midi();
+  void note_off(int note, int ch);
+  //! The last key of the mono line let go on channel ch
+  void let_go_mono(int ch);
+  void controller(int cc, int value, int ch);
+  void set_pedal(int ch, bool down);
+  void erase_channel(int ch);
   void process_voices(int frames, double* l, double* r);
   void postprocess(int frames, double* l, double* r);
 
@@ -319,6 +330,8 @@ public:
   Voices voices;
   Voice mono;
   Random rng;
+  //! Sustain pedal (CC 64) of each MIDI channel
+  bool pedal[16]{};
   double porta_samples{};
   double porta_cur_samples{};
   double porta_from = -1;

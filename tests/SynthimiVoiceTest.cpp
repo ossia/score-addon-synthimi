@@ -202,3 +202,95 @@ TEST_CASE("Synthimi releases the filter envelope with the note", "[synthimi]")
     CHECK(rig->s.mono.filt_adsr.value() < 0.01);
   }
 }
+
+TEST_CASE("Synthimi holds the notes under the sustain pedal", "[synthimi]")
+{
+  auto rig = std::make_unique<Rig>();
+  SECTION("poly") { rig->mode(Rig::Mode::Poly); }
+  SECTION("mono") { rig->mode(Rig::Mode::Mono); }
+  rig->on(60);
+  rig->run(0.1);
+  rig->cc(64, 127);
+  rig->off(60);
+  CHECK(rig->run(1.) > 1e-3);
+  rig->cc(64, 0);
+  CHECK(rig->run(3.) < 1e-4);
+}
+
+TEST_CASE("Synthimi's pedal holds the notes of its own channel only", "[synthimi]")
+{
+  auto rig = std::make_unique<Rig>();
+  rig->on(60, 0);
+  rig->run(0.1);
+  rig->cc(64, 127, 1);
+  rig->off(60, 0);
+  CHECK(rig->run(3.) < 1e-4);
+}
+
+TEST_CASE("Synthimi releases every note on all notes off", "[synthimi]")
+{
+  auto rig = std::make_unique<Rig>();
+  SECTION("poly") { rig->mode(Rig::Mode::Poly); }
+  SECTION("mono") { rig->mode(Rig::Mode::Mono); }
+  rig->on(60);
+  rig->on(64);
+  rig->run(0.1);
+  rig->cc(123, 0);
+  CHECK(rig->run(3.) < 1e-4);
+  // Nothing left held: a new note plays and stops
+  rig->on(67);
+  CHECK(rig->run(0.1) > 1e-3);
+  rig->off(67);
+  CHECK(rig->run(3.) < 1e-4);
+}
+
+// MIDI 1.0: All Notes Off is a note-off for every key, which the pedal holds
+TEST_CASE("Synthimi's all notes off leaves the pedal's notes to the pedal", "[synthimi]")
+{
+  auto rig = std::make_unique<Rig>();
+  SECTION("poly") { rig->mode(Rig::Mode::Poly); }
+  SECTION("mono") { rig->mode(Rig::Mode::Mono); }
+  rig->cc(64, 127);
+  rig->on(60);
+  rig->on(64);
+  rig->run(0.1);
+  rig->cc(123, 0);
+  CHECK(rig->run(1.) > 1e-3);
+  rig->cc(64, 0);
+  CHECK(rig->run(3.) < 1e-4);
+}
+
+TEST_CASE("Synthimi is silent at once on all sound off", "[synthimi]")
+{
+  auto rig = std::make_unique<Rig>();
+  rig->s.inputs.amp_release.value = 8.f;
+  SECTION("poly") { rig->mode(Rig::Mode::Poly); }
+  SECTION("mono") { rig->mode(Rig::Mode::Mono); }
+  rig->cc(64, 127);
+  rig->on(60);
+  rig->on(64);
+  rig->run(0.1);
+  rig->off(60);
+  rig->cc(120, 0);
+  CHECK(rig->block() == 0.);
+  // The pedal was let go with the sound
+  rig->s.inputs.amp_release.value = 0.1f;
+  rig->on(67);
+  CHECK(rig->run(0.1) > 1e-3);
+  rig->off(67);
+  CHECK(rig->run(3.) < 1e-4);
+}
+
+TEST_CASE("Synthimi's reset all controllers lets the pedal go", "[synthimi]")
+{
+  auto rig = std::make_unique<Rig>();
+  SECTION("poly") { rig->mode(Rig::Mode::Poly); }
+  SECTION("mono") { rig->mode(Rig::Mode::Mono); }
+  rig->cc(64, 127);
+  rig->on(60);
+  rig->run(0.1);
+  rig->off(60);
+  CHECK(rig->run(1.) > 1e-3);
+  rig->cc(121, 0);
+  CHECK(rig->run(3.) < 1e-4);
+}
