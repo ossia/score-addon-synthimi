@@ -2626,3 +2626,89 @@ TEST_CASE("Cordito: prepare() keeps the bank's keys and bend at the same rate, n
   rig.run(0.1, p);
   CHECK(bank.bend == 0.);
 }
+
+TEST_CASE("Cordito: Spread moved on a held note neither clicks nor brings back an old one",
+          "[synthimi][cordito]")
+{
+  for(Engine e : {Engine::Pluck, Engine::Bow, Engine::Buzz})
+  {
+    INFO("engine " << int(e));
+    Params p = plain(e);
+    p.decay = 8.;
+    // Turned up from 0: the second polarisation starts as the first one
+    // is, so that at Detune 0 nothing changes until Spread moves it
+    auto render = [&](bool up) {
+      Rig rig;
+      Params q = p;
+      rig.on(45, 110, q);
+      rig.run(0.3, q);
+      if(up)
+        q.spread = 0.8;
+      std::vector<double> r;
+      auto l = rig.run(0.003, q, &r);
+      for(std::size_t i = 0; i < l.size(); i++)
+        l[i] += r[i];
+      return l;
+    };
+    const auto still = render(false), moved = render(true);
+    double diff = 0., level = 0.;
+    for(std::size_t i = 0; i < still.size(); i++)
+    {
+      diff = std::max(diff, std::abs(moved[i] - still[i]));
+      level = std::max(level, std::abs(still[i]));
+    }
+    INFO("level " << level << " difference " << diff);
+    REQUIRE(level > 1e-3);
+    CHECK(diff < 1e-3 * level);
+
+    // Spread pans the two polarisations apart: their mono sum is the same
+    // at any Spread. Down on one note, up and down again, and on the next
+    // note Mono plays on the same voice, it stays the one of a Spread left
+    // where it was: no polarisation leaves the sound or comes back with
+    // an older one in it
+    for(PlayMode mode : {PlayMode::Poly, PlayMode::Mono})
+    {
+      INFO("mode " << int(mode));
+      auto play = [&](bool move) {
+        Params q = p;
+        q.playMode = mode;
+        q.spread = 0.8;
+        Rig rig;
+        std::vector<double> out;
+        auto take = [&](double seconds) {
+          std::vector<double> r;
+          auto l = rig.run(seconds, q, &r);
+          for(std::size_t i = 0; i < l.size(); i++)
+            out.push_back(l[i] + r[i]);
+        };
+        rig.on(45, 110, q);
+        take(0.2);
+        for(double s : {0., 0.8, 0.})
+        {
+          if(move)
+            q.spread = s;
+          take(0.1);
+        }
+        if(mode == PlayMode::Mono)
+        {
+          rig.on(52, 110, q);
+          take(0.2);
+          if(move)
+            q.spread = 0.8;
+          take(0.1);
+        }
+        return out;
+      };
+      const auto held = play(false), moved = play(true);
+      REQUIRE(held.size() == moved.size());
+      double diff = 0., level = 0.;
+      for(std::size_t i = 0; i < held.size(); i++)
+      {
+        diff = std::max(diff, std::abs(moved[i] - held[i]));
+        level = std::max(level, std::abs(held[i]));
+      }
+      INFO("level " << level << " difference " << diff);
+      CHECK(diff < 1e-9 * level);
+    }
+  }
+}
