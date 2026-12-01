@@ -170,3 +170,35 @@ TEST_CASE("Synthimi spreads its unison voices around the centre", "[synthimi]")
   CHECK(hi > 0.5);
   CHECK(std::abs((0.5 - lo) - (hi - 0.5)) < 0.01);
 }
+
+TEST_CASE("Synthimi releases the filter envelope with the note", "[synthimi]")
+{
+  auto rig = std::make_unique<Rig>();
+  auto& in = rig->s.inputs;
+  in.filt_env.value = true;
+  in.filt_sustain.value = 1.f;
+  in.filt_release.value = 0.05f;
+  in.amp_release.value = 2.f;
+
+  SECTION("poly")
+  {
+    rig->on(60);
+    rig->run(0.3);
+    rig->off(60);
+    rig->run(0.2);
+    REQUIRE(rig->s.voices.active.size() == 1);
+    auto& v = rig->s.voices.active.front();
+    CHECK(v.filt_adsr.released());
+    CHECK(v.filt_adsr.value() < 0.01);
+  }
+  SECTION("mono")
+  {
+    rig->mode(Rig::Mode::Mono);
+    rig->on(60);
+    rig->run(0.3);
+    rig->off(60);
+    rig->run(0.2);
+    CHECK(rig->s.mono.filt_adsr.released());
+    CHECK(rig->s.mono.filt_adsr.value() < 0.01);
+  }
+}
