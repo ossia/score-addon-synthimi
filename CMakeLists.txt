@@ -321,6 +321,7 @@ if(SCORE_TESTING AND TARGET Catch2::Catch2WithMain AND NOT SCORE_FAST_DEV_BUILD)
   add_executable(score_addon_synthimi_minibang_no_sample_test
     tests/MinibangNoSampleTest.cpp
     tests/KabangPitchReleaseTest.cpp
+    tests/KabangSamplerTest.cpp
     Kabang/Kabang.cpp
     Kabang/Sampler.cpp)
   target_include_directories(score_addon_synthimi_minibang_no_sample_test PRIVATE

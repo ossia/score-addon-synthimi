@@ -136,8 +136,9 @@ void Minibang::operator()(halp::tick t)
     auto m = libremidi::message{{msg.bytes[0], msg.bytes[1], msg.bytes[2]}};
     if(m.get_message_type() == libremidi::message_type::NOTE_ON && msg.bytes[2] != 0)
     {
+      // Input is the key the sample sounds at; the others, equal-tempered from it
       const int root = this->inputs.s1.midi_key.value;
-      const float pitch_ratio = root > 0 ? float(msg.bytes[1]) / root : 1.f;
+      const float pitch_ratio = std::exp2(float(msg.bytes[1] - root) / 12.f);
       auto& channel = this->inputs.s1;
       if(auto* v = channel.trigger(msg.timestamp, pitch_ratio, msg.bytes[2]))
         v->pitch_amount = this->inputs.pitch_amount_1.value;
