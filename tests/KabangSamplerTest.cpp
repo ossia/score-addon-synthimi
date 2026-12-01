@@ -10,7 +10,6 @@
 #include <array>
 #include <cmath>
 #include <memory>
-#include <type_traits>
 #include <vector>
 
 namespace
@@ -53,23 +52,24 @@ struct Rig
 
   Rig()
   {
-    if constexpr(requires { synth->prepare(halp::setup{}); })
-      synth->prepare(halp::setup{
-          .input_channels = 0, .output_channels = 2, .frames = block, .rate = rate});
+    synth->prepare(halp::setup{
+        .input_channels = 0, .output_channels = 2, .frames = block, .rate = rate});
     synth->inputs.volume.value = 1.f;
     synth->outputs.audio.samples = output;
+    // As the host's worker would, at once
+    synth->worker.request = [s = synth.get()](kbng::sampler* target, double r) {
+      decltype(s->worker)::work(target, r)(*s);
+    };
     synth->inputs.midi.midi_messages.reserve(64);
     l.reserve(rate * 4);
     r.reserve(rate * 4);
   }
 
-  ~Rig()
+  //! A sample loaded as the host loads one while the processor runs
+  void load(kbng::DrumChannel& channel, Sample& sample)
   {
-    synth->for_each_channel([](kbng::DrumChannel& channel) {
-      for(auto& voice : channel.sample.voice_pool)
-        if constexpr(std::is_pointer_v<decltype(voice.rubberBand)>)
-          delete voice.rubberBand;
-    });
+    channel.sample.soundfile = sample.view();
+    channel.sample.update(*synth);
   }
 
   void note(unsigned char status, int key, int velocity, int ts = 0)
@@ -104,7 +104,7 @@ double peak(const std::vector<double>& x, std::size_t from = 0)
 }
 }
 
-TEST_CASE("Kabang plays a sample of more than two channels", "[synthimi][kabang]")
+TEST_CASE("Kabang plays the first two channels of a sample of more", "[synthimi][kabang]")
 {
   Sample stereo(2, rate / 2);
   for(int channels : {3, 4, 8})
@@ -112,8 +112,8 @@ TEST_CASE("Kabang plays a sample of more than two channels", "[synthimi][kabang]
     INFO(channels << " channels");
     Sample many(channels, rate / 2);
     Rig<kbng::Kabang> a, b;
-    a.synth->inputs.s1.sample.soundfile = stereo.view();
-    b.synth->inputs.s1.sample.soundfile = many.view();
+    a.load(a.synth->inputs.s1, stereo);
+    b.load(b.synth->inputs.s1, many);
     for(auto* rig : {&a, &b})
     {
       rig->synth->inputs.s1.pitch.value = 1.5f;
@@ -121,12 +121,91 @@ TEST_CASE("Kabang plays a sample of more than two channels", "[synthimi][kabang]
       rig->note(0x90, 38, 100);
       rig->render(rate / 4);
     }
-    for(auto* x : {&b.l, &b.r})
-      for(double v : *x)
-        REQUIRE(std::isfinite(v));
     CHECK(peak(b.l) > 0.05);
     CHECK(peak(b.r) > 0.05);
+    CHECK(b.l == a.l);
+    CHECK(b.r == a.r);
   }
+}
+
+TEST_CASE("Kabang allocates nothing to play its samples", "[synthimi][kabang]")
+{
+  Sample mono(1, rate / 4), stereo(2, rate / 4);
+  Rig<kbng::Kabang> rig;
+  auto& in = rig.synth->inputs;
+  rig.load(in.s1, mono);
+  rig.load(in.s2, stereo);
+  in.s2.midi_key.value = 39;
+  in.s1.pitch.value = 1.5f;
+  in.s2.pitch.value = 0.75f;
+  in.s2.pitch_env_enable.value = true;
+
+  g_allocs = 0;
+  g_watch = true;
+  // More hits than voices, so that voices are stolen too
+  for(int i = 0; i < 12; i++)
+  {
+    rig.note(0x90, 38, 100, 3);
+    rig.note(0x90, 39, 90, 17);
+    rig.render(block * 4);
+    rig.note(0x80, 38, 0);
+    rig.render(block * 4);
+  }
+  g_watch = false;
+  CHECK(g_allocs == 0);
+
+  // A sample of another channel count, then more hits
+  rig.load(in.s1, stereo);
+  rig.load(in.s2, mono);
+  rig.l.clear();
+  rig.r.clear();
+  g_watch = true;
+  for(int i = 0; i < 4; i++)
+  {
+    rig.note(0x90, 38, 100);
+    rig.note(0x90, 39, 100);
+    rig.render(block * 8);
+  }
+  g_watch = false;
+  CHECK(g_allocs == 0);
+  CHECK(peak(rig.l) > 0.05);
+}
+
+// A sample loaded while the processor runs: its stretchers are made by the
+// worker, never in the audio callback, and its notes are pitched once they
+// are there.
+TEST_CASE("Kabang has the stretchers of a sample loaded later made by its worker",
+          "[synthimi][kabang]")
+{
+  Sample mono(1, rate / 4);
+  Rig<kbng::Kabang> rig;
+  std::vector<std::pair<kbng::sampler*, double>> requests;
+  rig.synth->worker.request
+      = [&](kbng::sampler* target, double r) { requests.emplace_back(target, r); };
+  auto& channel = rig.synth->inputs.s1;
+  channel.pitch.value = 1.5f;
+  CHECK(!channel.sample.has_stretchers());
+
+  rig.load(channel, mono);
+  rig.load(channel, mono);
+  REQUIRE(requests.size() == 1);
+  CHECK(requests[0].first == &channel.sample);
+  CHECK(requests[0].second == rate);
+
+  // Not there yet: unpitched
+  rig.note(0x90, 38, 100);
+  rig.render(block * 4);
+  REQUIRE(channel.sample.voices.size() == 1);
+  CHECK(!channel.sample.voices.front()->stretched);
+  CHECK(peak(rig.l) > 0.05);
+
+  using worker = decltype(rig.synth->worker);
+  worker::work(requests[0].first, requests[0].second)(*rig.synth);
+  CHECK(channel.sample.has_stretchers());
+  rig.note(0x90, 38, 100);
+  rig.render(block);
+  CHECK(channel.sample.voices.back()->stretched);
+  CHECK(!channel.sample.voices.front()->stretched);
 }
 
 TEST_CASE("Minibang plays the notes in tune with the sample's root", "[synthimi][minibang]")
@@ -134,7 +213,7 @@ TEST_CASE("Minibang plays the notes in tune with the sample's root", "[synthimi]
   Sample mono(1, rate / 4);
   Rig<kbng::Minibang> rig;
   auto& channel = rig.synth->inputs.s1;
-  channel.sample.soundfile = mono.view();
+  rig.load(channel, mono);
   channel.midi_key.value = 60;
   for(auto [key, ratio] : {std::pair{60, 1.}, {72, 2.}, {48, 0.5}, {67, std::exp2(7. / 12.)},
                            {59, std::exp2(-1. / 12.)}})
@@ -157,7 +236,7 @@ void check_filter_release(int key)
   Sample mono(1, rate);
   Rig<Synth> rig;
   auto& channel = rig.synth->inputs.s1;
-  channel.sample.soundfile = mono.view();
+  rig.load(channel, mono);
   channel.midi_key.value = key;
   channel.filt_env_enable.value = true;
   channel.filt_sustain.value = 1.f;
@@ -192,7 +271,7 @@ TEST_CASE("Kabang releases the filter envelope at the end of the sample", "[synt
   Sample mono(1, rate / 10);
   Rig<kbng::Kabang> rig;
   auto& channel = rig.synth->inputs.s1;
-  channel.sample.soundfile = mono.view();
+  rig.load(channel, mono);
   channel.filt_env_enable.value = true;
   channel.filt_sustain.value = 1.f;
   channel.amp_env_enable.value = true;
