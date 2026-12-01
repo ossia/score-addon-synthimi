@@ -145,6 +145,8 @@ struct Voice
 
   // A note waiting for this voice to finish fading out
   bool pending = false;
+  //! Its key was let go under the pedal: it starts held by the pedal
+  bool pendingSustained = false;
   int pendingNote = 0, pendingChannel = 0;
   double pendingVelocity = 0.;
   std::uint64_t pendingStamp = 0;
@@ -161,6 +163,7 @@ struct Voice
   void queue(int note, int ch, double vel, std::uint64_t stamp) noexcept
   {
     pending = true;
+    pendingSustained = false;
     pendingNote = note;
     pendingChannel = ch;
     pendingVelocity = vel;
@@ -282,15 +285,7 @@ public:
         {
           cs.sustain = d2 >= 64;
           if(!cs.sustain)
-          {
-            symp.pedalUp(ch);
-            for(auto& v : voices)
-              if(v.channel == ch && v.sustained)
-              {
-                v.sustained = false;
-                release(v, p);
-              }
-          }
+            pedalUp(ch, p);
         }
         else if(d1 == 120)
         {
@@ -307,19 +302,25 @@ public:
           symp.clear();
           body.reset();
         }
-        else if(d1 == 123)
+        else if(d1 == 121)
         {
+          // Reset all controllers (MIDI RP-015): what the playing moved, the
+          // wheel, the pressures and the pedal, as when nothing was received
+          // yet. Not Timbre (CC74), a sound controller, which it leaves.
+          cs.bend = 0.;
+          cs.pressure = 0.;
+          cs.hasPressure = false;
           for(auto& v : voices)
-          {
-            if(v.pending && v.pendingChannel == ch)
-              v.pending = false;
-            if(v.channel == ch && v.held)
-              release(v, p);
-          }
-          if(monoChannel == ch)
-            monoStack.clear();
-          symp.keysOff(ch);
+            if(v.channel == ch)
+            {
+              v.polyPressure = 0.;
+              v.hasPolyPressure = false;
+            }
+          cs.sustain = false;
+          pedalUp(ch, p);
         }
+        else if(d1 == 123)
+          allNotesOff(ch, p);
         break;
       case 0xD0:
         if(size < 2)
@@ -512,8 +513,12 @@ private:
   Rng rng;
   bool prepared = false;
   //! Held notes in Mono and Legato, last on top: in place, never allocated
+  //! Each key as monoKey(note, channel): a key returned to is played with
+  //! its own channel's expression
   ossia::static_vector<int, 128> monoStack;
-  int monoChannel = 0;
+  static constexpr int monoKey(int note, int ch) noexcept { return ch * 128 + note; }
+  //! MPE gives the manager channel's bend 2 semitones by default
+  static constexpr double kManagerBendRange = 2.;
   //! The bank is shared while bends are per channel: it takes the bend of
   //! the channel that last played a note or moved its wheel
   int sympBendChannel = 0;
@@ -635,10 +640,9 @@ private:
   {
     auto& v = voices[0];
     const bool wasHeld = !monoStack.empty();
-    ossia::remove_erase(monoStack, note);
+    ossia::remove_erase(monoStack, monoKey(note, ch));
     if(monoStack.size() < monoStack.capacity())
-      monoStack.push_back(note);
-    monoChannel = ch;
+      monoStack.push_back(monoKey(note, ch));
 
     if(v.state == Voice::State::Active && !sameString(v, p))
     {
@@ -677,30 +681,20 @@ private:
 
   void noteOff(int note, int ch, const Params& p) noexcept
   {
+    const bool pedal = channels[std::size_t(ch)].sustain;
     // Always: a note-off arriving after a switch from Mono must not let a
     // later one glide back to a key that is not held any more
-    ossia::remove_erase(monoStack, note);
-    symp.keyOff(note, ch, channels[std::size_t(ch)].sustain);
+    ossia::remove_erase(monoStack, monoKey(note, ch));
+    symp.keyOff(note, ch, pedal);
 
     bool voice0Done = false;
     if(p.playMode != PlayMode::Poly)
     {
       auto& v = voices[0];
-      if(v.state == Voice::State::Active && v.note == note)
+      if(v.state == Voice::State::Active && v.note == note && v.channel == ch)
       {
         voice0Done = true;
-        if(!monoStack.empty())
-        {
-          // Back to the previous held note
-          v.note = monoStack.back();
-          v.target = v.note;
-          if(p.playMode == PlayMode::Mono)
-            excite(v, v.velocity, p, false);
-        }
-        else if(channels[std::size_t(ch)].sustain)
-          v.sustained = true;
-        else
-          release(v, p);
+        leaveMonoKey(v, p);
       }
     }
 
@@ -713,17 +707,87 @@ private:
       if(v.state == Voice::State::Stealing && v.pending && v.pendingNote == note
          && v.pendingChannel == ch)
       {
-        // Released before it even started
-        v.pending = false;
+        // Released before it even started: the pedal holds it, else it
+        // never starts
+        if(pedal)
+          v.pendingSustained = true;
+        else
+          v.pending = false;
         continue;
       }
       if(v.state != Voice::State::Active || v.note != note || v.channel != ch
          || !v.held)
         continue;
-      if(channels[std::size_t(ch)].sustain)
-        v.sustained = true;
+      letGo(v, p);
+    }
+  }
+
+  //! The key of a voice let go: the pedal of its channel holds it, or it is
+  //! released
+  void letGo(Voice& v, const Params& p) noexcept
+  {
+    if(channels[std::size_t(v.channel)].sustain)
+      v.sustained = true;
+    else
+      release(v, p);
+  }
+
+  //! The key Mono or Legato plays let go: back to the newest key still held,
+  //! with its channel, or let go
+  void leaveMonoKey(Voice& v, const Params& p) noexcept
+  {
+    if(monoStack.empty())
+      return letGo(v, p);
+    const int k = monoStack.back();
+    v.note = k % 128;
+    v.channel = k / 128;
+    v.target = v.note;
+    if(p.playMode == PlayMode::Mono)
+      excite(v, v.velocity, p, false);
+  }
+
+  //! All notes off: every key of the channel let go, as by its note-off.
+  //! What the pedal holds sounds on until the pedal is up, as MIDI asks.
+  void allNotesOff(int ch, const Params& p) noexcept
+  {
+    const bool pedal = channels[std::size_t(ch)].sustain;
+    monoStack.erase(
+        std::remove_if(
+            monoStack.begin(), monoStack.end(), [ch](int k) { return k / 128 == ch; }),
+        monoStack.end());
+    symp.keysOff(ch, pedal);
+    for(std::size_t i = 0; i < voices.size(); i++)
+    {
+      auto& v = voices[i];
+      if(v.pending && v.pendingChannel == ch)
+      {
+        if(pedal)
+          v.pendingSustained = true;
+        else
+          v.pending = false;
+      }
+      if(v.channel != ch || !v.held)
+        continue;
+      if(i == 0 && p.playMode != PlayMode::Poly && v.state == Voice::State::Active)
+        leaveMonoKey(v, p);
       else
+        letGo(v, p);
+    }
+  }
+
+  void pedalUp(int ch, const Params& p) noexcept
+  {
+    symp.pedalUp(ch);
+    for(auto& v : voices)
+    {
+      // Let go under the pedal before its voice was free: it never starts
+      if(v.pending && v.pendingSustained && v.pendingChannel == ch)
+        v.pending = false;
+      if(v.channel == ch && v.sustained)
+      {
+        v.sustained = false;
         release(v, p);
+      }
     }
   }
 
@@ -942,8 +1006,7 @@ private:
       symp.clear();
       symp.count = 0;
     }
-    symp.bendTo(
-        p.sympBend ? channels[std::size_t(sympBendChannel)].bend * p.bendRange : 0.);
+    symp.bendTo(p.sympBend ? bendOf(sympBendChannel, p) : 0.);
     spreadSm += 16. * levelCoef * (p.spread - spreadSm);
 
     // Filters that only decay settle into subnormals where nothing flushes
@@ -1069,10 +1132,21 @@ private:
     return t;
   }
 
+  //! How far the notes of a channel are bent, in semitones. Under MPE the
+  //! first channel is the lower zone's manager: its bend moves every note
+  //! of the zone, on top of each note's own. Without MPE every note is on
+  //! one channel, bent by its wheel alone.
+  double bendOf(int ch, const Params& p) const noexcept
+  {
+    double st = channels[std::size_t(ch)].bend * p.bendRange;
+    if(ch != 0)
+      st += channels[0].bend * kManagerBendRange;
+    return st;
+  }
+
   double voicePitch(const Voice& v, const Params& p) const noexcept
   {
-    const auto& cs = channels[std::size_t(v.channel)];
-    double st = v.pitch + p.tune + p.fine / 100. + cs.bend * p.bendRange;
+    double st = v.pitch + p.tune + p.fine / 100. + bendOf(v.channel, p);
     // Tension modulation, as a transient only: a hard pluck starts sharp and
     // settles to the pitch it is tuned to.
     st += 1.5 * p.tension * v.kick;
@@ -1569,12 +1643,15 @@ private:
       v.stealGain -= 1. / (kStealTime * fs);
       if(v.stealGain <= 0.)
       {
-        const bool pend = v.pending;
+        const bool pend = v.pending, sustained = v.pendingSustained;
         const int n = v.pendingNote, c = v.pendingChannel;
         const double vel = v.pendingVelocity;
         v = resetVoice(v);
         if(pend)
+        {
           start(v, n, c, vel, p);
+          v.sustained = sustained;
+        }
         return;
       }
       l *= v.stealGain;
