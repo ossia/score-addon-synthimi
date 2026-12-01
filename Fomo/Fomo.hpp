@@ -1612,12 +1612,17 @@ struct Fomo
 
   // Classic two-operator starting point: OP2 modulates OP1, OP1 is the
   // carrier. Cells are normalised, so 0.35 maps to an index of about 2.
-  static std::vector<float> defaultMatrix()
+  static constexpr std::array<float, kMatrixSize> defaultCells() noexcept
   {
-    std::vector<float> m(std::size_t(kMatrixSize), 0.f);
+    std::array<float, kMatrixSize> m{};
     m[std::size_t(0 * kMatrixCols + 1)] = 0.35f;
     m[std::size_t(0 * kMatrixCols + NumOps)] = 1.f;
     return m;
+  }
+  static std::vector<float> defaultMatrix()
+  {
+    constexpr auto m = defaultCells();
+    return {m.begin(), m.end()};
   }
 
   OpParamSet collectOpParams() const
@@ -1742,9 +1747,12 @@ struct Fomo
 
     // --- Matrix first: note-on needs it for Carson index limiting.
     // matrix[i][j] == "operator j modulates operator i".
-    auto& cells = inputs.matrix.value;
-    if(cells.size() != std::size_t(kMatrixSize))
-      cells = defaultMatrix();
+    // A port value of another size plays the default matrix; the port is left
+    // as it is, the audio thread does not write to it.
+    static constexpr auto kDefaultCells = defaultCells();
+    const float* cells = inputs.matrix.value.size() == std::size_t(kMatrixSize)
+                             ? inputs.matrix.value.data()
+                             : kDefaultCells.data();
 
     Matrix matrix{};
     OpGains carriers{};
@@ -1790,16 +1798,6 @@ struct Fomo
       }
     }
 
-    // --- Global modulator buffers, one pass for the whole block.
-    if(pitchBuf.size() < std::size_t(frames))
-    {
-      // Only reached if the host exceeds the frame count it announced in
-      // prepare(); allocating here is not real-time safe, but losing the
-      // block would be worse.
-      pitchBuf.resize(std::size_t(frames), 1.f);
-      lfoBuf.resize(std::size_t(frames), 0.f);
-    }
-
     const float pegAtk = inputs.peg_attack.value;
     const float pegDcy = inputs.peg_decay.value;
     const float pegDepth = inputs.peg_depth.value;
@@ -1807,14 +1805,6 @@ struct Fomo
     const float lfoDelay = inputs.lfo_delay.value;
     const float lfoPitch = inputs.lfo_pitch.value;
     const LfoShape lfoShape = inputs.lfo_shape.value;
-
-    for(int f = 0; f < frames; ++f)
-    {
-      const float l = lfo.tick(lfoRate, lfoShape, lfoDelay, sr);
-      lfoBuf[std::size_t(f)] = l;
-      // LFO pitch only; each voice folds in its own pitch envelope.
-      pitchBuf[std::size_t(f)] = std::exp2(l * lfoPitch / 12.f);
-    }
 
     const BlockParams bp{
         &matrix,       &carriers, &ops,     &routing,
@@ -1830,8 +1820,24 @@ struct Fomo
     for(int f = 0; f < frames; ++f)
       buf[f] = 0.f;
 
-    for(auto& g : groups)
-      g.render(buf, frames, bp);
+    // In pieces of the size prepared for the modulator buffers: a host may
+    // run a larger block than it announced in prepare()
+    const int piece = int(pitchBuf.size());
+    for(int pos = 0; piece > 0 && pos < frames;)
+    {
+      const int n = std::min(piece, frames - pos);
+      // --- Global modulators, one pass for the piece
+      for(int f = 0; f < n; ++f)
+      {
+        const float l = lfo.tick(lfoRate, lfoShape, lfoDelay, sr);
+        lfoBuf[std::size_t(f)] = l;
+        // LFO pitch only; each voice folds in its own pitch envelope.
+        pitchBuf[std::size_t(f)] = std::exp2(l * lfoPitch / 12.f);
+      }
+      for(auto& g : groups)
+        g.render(buf + pos, n, bp);
+      pos += n;
+    }
 
     const float gain = inputs.gain.value;
     for(int f = 0; f < frames; ++f)
