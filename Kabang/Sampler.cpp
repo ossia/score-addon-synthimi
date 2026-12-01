@@ -97,6 +97,7 @@ void sampler::process_frame(voice& v, double& out_l, double& out_r)
     {
       v.amp_adsr.release();
       v.pitch_adsr.release();
+      v.filt_adsr.release();
       for(int i = 0; i < sf.channels; i++)
         samples[i] = 0.f;
     }

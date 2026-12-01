@@ -103,6 +103,7 @@ void Kabang::operator()(halp::tick t)
           {
             voice->amp_adsr.release();
             voice->pitch_adsr.release();
+            voice->filt_adsr.release();
           }
         }
       });
@@ -153,6 +154,7 @@ void Minibang::operator()(halp::tick t)
           {
             voice->amp_adsr.release();
             voice->pitch_adsr.release();
+            voice->filt_adsr.release();
           }
         }
       });
