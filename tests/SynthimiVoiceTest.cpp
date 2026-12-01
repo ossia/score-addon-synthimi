@@ -128,3 +128,17 @@ TEST_CASE("Synthimi with no portamento goes straight to the next legato note", "
   CHECK(highest == 62.);
   CHECK(rig->s.mono.main.pitch == 62.);
 }
+
+TEST_CASE("Synthimi leaves the global rand() sequence alone", "[synthimi]")
+{
+  auto rig = std::make_unique<Rig>();
+  rig->s.inputs.osc0_waveform.value = Synthimi::Waveform::Noise;
+  rig->s.inputs.unison.value = 8;
+  std::srand(1234);
+  const int expected = std::rand();
+  std::srand(1234);
+  rig->on(60);
+  rig->on(64);
+  CHECK(rig->run(0.05) > 1e-3);
+  CHECK(std::rand() == expected);
+}
