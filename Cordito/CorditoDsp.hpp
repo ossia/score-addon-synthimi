@@ -518,6 +518,18 @@ private:
   //! the channel that last played a note or moved its wheel
   int sympBendChannel = 0;
 
+  //! `to` becomes `from`, its state and what its lines hold, in its own lines
+  void copyPolarisation(const WgPol& from, WgPol& to) const noexcept
+  {
+    float* neck = to.neck.buf;
+    float* bridge = to.bridge.buf;
+    to = from;
+    to.neck.buf = neck;
+    to.bridge.buf = bridge;
+    std::copy_n(from.neck.buf, lineSize, neck);
+    std::copy_n(from.bridge.buf, lineSize, bridge);
+  }
+
   static Voice resetVoice(const Voice& v) noexcept
   {
     Voice n;
@@ -1172,7 +1184,19 @@ private:
 
   void controlWaveguide(Voice& v, const Params& p, double f0, const Tone& t) noexcept
   {
-    v.twoPols = p.detune > 0.01 || p.spread > 0.;
+    // The second polarisation, once it plays, plays to the end of the note:
+    // dropped, what it held would leave the sound in one step. Started
+    // during a note, it starts as a copy of the first, which leaves the
+    // sound as it was until Detune and Spread move them apart; as it was
+    // left at the note's start, it would hold nothing, or an older note.
+    const bool two = p.detune > 0.01 || p.spread > 0.;
+    if(v.firstUpdate)
+      v.twoPols = two;
+    else if(two && !v.twoPols)
+    {
+      copyPolarisation(v.pol[0], v.pol[1]);
+      v.twoPols = true;
+    }
     const double detuneRatio = std::exp2(p.detune / 1200.);
     const auto& cs = channels[std::size_t(v.channel)];
     const bool bowLive = bowed(v.engine);
