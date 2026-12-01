@@ -12,6 +12,61 @@ sampler::sampler(halp::soundfile_view<float>& sf)
     available_voices.push_back(&voice_pool[i]);
 }
 
+sampler::stretchers sampler::make_stretchers(double rate)
+{
+  using opt_t = RubberBand::RubberBandStretcher::Option;
+  using preset_t = RubberBand::RubberBandStretcher::PresetOption;
+  uint32_t preset = 0;
+  preset |= preset_t::PercussiveOptions;
+  preset |= opt_t::OptionProcessRealTime;
+  preset |= opt_t::OptionThreadingNever;
+  preset |= opt_t::OptionEngineFaster;
+  preset |= opt_t::OptionPitchHighConsistency;
+
+  // Two channels whatever the sample: the output is stereo, and a mono
+  // sample is fed with a silent second channel. The stretcher's transient
+  // detection sums the magnitudes of its channels, so a silent one leaves
+  // it, and the first channel's output, as a mono stretcher would have them.
+  // The rate is the engine's: score decodes every sample at that rate.
+  stretchers made;
+  for(auto& s : made)
+    s = std::make_unique<RubberBand::RubberBandStretcher>(rate, 2, preset);
+  return made;
+}
+
+void sampler::prepare(double rate)
+{
+  if(rate <= 0.)
+    return;
+  const bool rate_changed = rate != prepared_rate;
+  if(rate_changed && has_stretchers())
+  {
+    // Made for another rate: the notes they play end here
+    available_voices.insert(available_voices.end(), voices.begin(), voices.end());
+    voices.clear();
+    for(auto& v : voice_pool)
+      v.rubberBand.reset();
+  }
+  prepared_rate = rate;
+  // A request under way is for the rate it was made at
+  if(sf.channels > 0 && !has_stretchers() && (!stretchers_requested || rate_changed))
+  {
+    auto made = make_stretchers(rate);
+    install(made, rate);
+  }
+}
+
+void sampler::install(stretchers& made, double rate) noexcept
+{
+  stretchers_requested = false;
+  // Made for a rate since replaced by prepare(), or already there: what is
+  // given back is left in `made`
+  if(rate != prepared_rate || has_stretchers())
+    return;
+  for(int i = 0; i < max_voices; i++)
+    voice_pool[i].rubberBand = std::move(made[i]);
+}
+
 voice& sampler::trigger()
 {
   voice* ptr{};
@@ -26,21 +81,9 @@ voice& sampler::trigger()
     available_voices.pop_back();
   }
 
-  if(!ptr->rubberBand || ptr->rubberBand->getChannelCount() != sf.channels)
-  {
-    using opt_t = RubberBand::RubberBandStretcher::Option;
-    using preset_t = RubberBand::RubberBandStretcher::PresetOption;
-    uint32_t preset = 0;
-    preset |= preset_t::PercussiveOptions;
-    preset |= opt_t::OptionProcessRealTime;
-    preset |= opt_t::OptionThreadingNever;
-    preset |= opt_t::OptionEngineFaster;
-    preset |= opt_t::OptionPitchHighConsistency;
-
-    delete ptr->rubberBand;
-    ptr->rubberBand = new RubberBand::RubberBandStretcher(sf.rate, sf.channels, preset);
-  }
-  ptr->rubberBand->reset();
+  ptr->stretched = ptr->rubberBand != nullptr;
+  if(ptr->stretched)
+    ptr->rubberBand->reset();
   ptr->position = 0;
   ptr->read_position = 0;
   voices.push_back(ptr);
@@ -78,19 +121,19 @@ void sampler::filter(voice& v, double* (&arr)[2])
 
 void sampler::process_frame(voice& v, double& out_l, double& out_r)
 {
-  // 1. Feed frames to rubberband until we can get one out
-  float* samples = (float*)alloca(sizeof(float) * sf.channels);
-  float** in_arr = (float**)alloca(sizeof(float*) * sf.channels);
-  for(int i = 0; i < sf.channels; i++)
-    in_arr[i] = &samples[i];
+  // 1. Feed frames to rubberband until we can get one out. The output is
+  // stereo: the first two channels of the sample are all it plays.
+  const bool mono = sf.channels == 1;
+  float samples[2]{};
+  float* in_arr[2]{&samples[0], &samples[1]};
 
   auto penv = v.pitch_adsr();
 
   auto read_one_frame = [&] {
     if(v.read_position < sf.frames)
     {
-      for(int i = 0; i < sf.channels; i++)
-        samples[i] = sf.data[i][v.read_position];
+      samples[0] = sf.data[0][v.read_position];
+      samples[1] = mono ? 0.f : sf.data[1][v.read_position];
       v.read_position++;
     }
     else
@@ -98,13 +141,13 @@ void sampler::process_frame(voice& v, double& out_l, double& out_r)
       v.amp_adsr.release();
       v.pitch_adsr.release();
       v.filt_adsr.release();
-      for(int i = 0; i < sf.channels; i++)
-        samples[i] = 0.f;
+      samples[0] = 0.f;
+      samples[1] = 0.f;
     }
   };
 
   // Process pitch envelope
-  if(v.pitch_envelope || v.pitch != 1.)
+  if((v.pitch_envelope || v.pitch != 1.) && v.stretched)
   {
     v.rubberBand->setPitchScale(
         pitch_scale(v.pitch, penv, v.pitch_amount, v.pitch_envelope, v.pitch_track));
@@ -121,16 +164,8 @@ void sampler::process_frame(voice& v, double& out_l, double& out_r)
     read_one_frame();
   }
 
-  double ld = 0., rd = 0.;
-  if(sf.channels == 1)
-  {
-    ld = rd = samples[0];
-  }
-  else
-  {
-    ld = samples[0];
-    rd = samples[1];
-  }
+  double ld = samples[0];
+  double rd = mono ? samples[0] : samples[1];
   double* in_arr_d[2]{&ld, &rd};
 
   // 3. Process

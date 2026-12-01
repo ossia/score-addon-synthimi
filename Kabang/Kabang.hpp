@@ -222,6 +222,13 @@ public:
       pending_plays |= 1u << msg.index;
   }
 
+  void prepare(halp::setup info)
+  {
+    for_each_channel([&](DrumChannel& channel) { channel.sample.prepare(info.rate); });
+  }
+
+  stretcher_worker<Kabang> worker;
+
   using tick = halp::tick;
   void operator()(halp::tick t);
 

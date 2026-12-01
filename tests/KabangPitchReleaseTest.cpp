@@ -35,14 +35,8 @@ struct PitchHarness
     channel.amp_env_enable.value = false;
     synth->inputs.volume.value = 1.f;
     synth->outputs.audio.samples = output;
-  }
-
-  ~PitchHarness()
-  {
-    synth->for_each_channel([](kbng::DrumChannel& channel) {
-      for(auto& voice : channel.sample.voice_pool)
-        delete voice.rubberBand;
-    });
+    synth->prepare(
+        halp::setup{.input_channels = 0, .output_channels = 2, .frames = 64, .rate = rate});
   }
 
   void message(unsigned char status, unsigned char velocity)
@@ -123,6 +117,7 @@ TEST_CASE("Kabang channels retain independent signed pitch amounts",
   auto& inputs = h.synth->inputs;
   auto& second = inputs.s2;
   second.sample.soundfile = inputs.s1.sample.soundfile;
+  second.sample.prepare(PitchHarness<kbng::Kabang>::rate);
   second.midi_key.value = 39;
   second.pitch_env_enable.value = true;
   second.pitch_attack.value = 0.001f;

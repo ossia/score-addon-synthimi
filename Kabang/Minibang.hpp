@@ -47,6 +47,13 @@ public:
   using type = const DrumChannel&;
   void for_each_channel(auto&& f) { f(inputs.s1); }
 
+  void prepare(halp::setup info)
+  {
+    for_each_channel([&](DrumChannel& channel) { channel.sample.prepare(info.rate); });
+  }
+
+  stretcher_worker<Minibang> worker;
+
   using tick = halp::tick;
   void operator()(halp::tick t);
 

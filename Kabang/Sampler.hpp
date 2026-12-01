@@ -15,7 +15,10 @@
 #include <rubberband/RubberBandStretcher.h>
 #endif
 
+#include <array>
 #include <cinttypes>
+#include <functional>
+#include <memory>
 
 namespace kbng
 {
@@ -45,7 +48,11 @@ struct voice
   Dsp::SmoothedFilterDesign<Dsp::RBJ::Design::LowPass, chans> lowpassFilter{128};
   Dsp::SmoothedFilterDesign<Dsp::RBJ::Design::HighPass, chans> highpassFilter{128};
 
-  RubberBand::RubberBandStretcher* rubberBand{};
+  //! Made off the audio thread, see sampler::prepare
+  std::unique_ptr<RubberBand::RubberBandStretcher> rubberBand;
+  //! Whether this note goes through rubberBand: decided at its start, as the
+  //! stretcher may arrive while it plays
+  bool stretched{};
 };
 
 struct sampler
@@ -61,11 +68,43 @@ struct sampler
 
   explicit sampler(halp::soundfile_view<float>&);
 
+  using stretchers = std::array<std::unique_ptr<RubberBand::RubberBandStretcher>, max_voices>;
+
+  //! A stretcher for each voice, at `rate`. Allocates: never on the audio thread
+  static stretchers make_stretchers(double rate);
+
+  /*! The stretchers are made for a channel with a sample only, each costing
+   *  about a megabyte. Those loaded with the document get them here; one
+   *  loaded later asks the processor's worker, from update(), and plays
+   *  unpitched until install() is given them.
+   */
+  void prepare(double rate);
+  void install(stretchers& made, double rate) noexcept;
+  [[nodiscard]] bool has_stretchers() const noexcept
+  {
+    return voice_pool[0].rubberBand != nullptr;
+  }
+  double prepared_rate{};
+  bool stretchers_requested{};
+
   voice& trigger();
 
   void filter(voice& v, double* (&arr)[2]);
   void process_frame(voice& v, double& out_l, double& out_r);
   void sample_to_2(int frames, double** buffers);
+};
+
+//! Makes the stretchers of a sample loaded while the processor runs
+template <typename Processor>
+struct stretcher_worker
+{
+  std::function<void(sampler*, double)> request;
+
+  static std::function<void(Processor&)> work(sampler* target, double rate)
+  {
+    auto made = std::make_shared<sampler::stretchers>(sampler::make_stretchers(rate));
+    return [target, made, rate](Processor&) { target->install(*made, rate); };
+  }
 };
 
 template <halp::static_string lit, typename T = float>
@@ -83,6 +122,19 @@ struct sample_port
   {
     available_voices.insert(available_voices.end(), voices.begin(), voices.end());
     voices.clear();
+
+    if(this->channels() > 0 && prepared_rate > 0. && !has_stretchers()
+       && !stretchers_requested)
+    {
+      if constexpr(requires { obj.worker.request; })
+      {
+        if(obj.worker.request)
+        {
+          stretchers_requested = true;
+          obj.worker.request(static_cast<sampler*>(this), prepared_rate);
+        }
+      }
+    }
   }
 
   void sample(int frames_to_write, int numchannels, double** buffers)
