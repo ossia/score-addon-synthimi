@@ -55,22 +55,28 @@ struct voice
   bool stretched{};
   //! All of the sample has come out
   bool played_out{};
+  //! Taken by a newer hit: fading out, then free
+  bool fading{};
+  double fade{1.};
 };
 
 struct sampler
 {
   halp::soundfile_view<float>& sf;
 
+  //! Voices sounding at once; one more is there for a voice fading out
+  //! when a hit takes it
   static constexpr const int max_voices = 8;
-  voice voice_pool[max_voices];
+  static constexpr const int pool_size = max_voices + 1;
+  voice voice_pool[pool_size];
   double volume{1.};
 
-  boost::container::static_vector<voice*, max_voices> available_voices;
-  boost::container::static_vector<voice*, max_voices> voices;
+  boost::container::static_vector<voice*, pool_size> available_voices;
+  boost::container::static_vector<voice*, pool_size> voices;
 
   explicit sampler(halp::soundfile_view<float>&);
 
-  using stretchers = std::array<std::unique_ptr<RubberBand::RubberBandStretcher>, max_voices>;
+  using stretchers = std::array<std::unique_ptr<RubberBand::RubberBandStretcher>, pool_size>;
 
   //! A stretcher for each voice, at `rate`. Allocates: never on the audio thread
   static stretchers make_stretchers(double rate);
