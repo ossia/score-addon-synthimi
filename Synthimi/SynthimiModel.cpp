@@ -269,10 +269,13 @@ void Synthimi::process_midi()
                     switch (inputs.poly_mode) {
                     case decltype(inputs.poly_mode.value)::Mono: {
                         if (voices.size() == 1) {
-                            // The currently playing note needs release if we kill it
+                            // The currently playing note needs release if we kill it.
+                            // The stack is empty: nothing is left to search, and the
+                            // messages after this one still have to be read.
                             mono.stop();
                             voices.clear();
-                            return;
+                            it = voices.rend();
+                            continue;
                         } else {
                             it = decltype(it)(voices.erase(std::next(it).base()));
 
