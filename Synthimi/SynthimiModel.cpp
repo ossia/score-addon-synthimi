@@ -1,5 +1,6 @@
 #include "Synthimi.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 
 #include <kfr/dsp/oscillators.hpp>
@@ -187,19 +188,18 @@ void Synthimi::process_midi()
         if (last_poly_mode != -1) {
             voices.clear();
             mono.stop();
+            mono.sustained = false;
             porta_from = -1;
             porta_to = -1;
             porta_cur_samples = 0;
         }
         last_poly_mode = mode;
     }
-    for (auto m : this->inputs.midi.midi_messages) {
+    for (const auto& m : this->inputs.midi.midi_messages) {
         if (m.bytes.size() < 3)
             continue;
 
-        // We get a note -> we add a voice
-        // let's use libremidi to see if we have a note
-
+        const int ch = m.bytes[0] & 0x0F;
         switch ((libremidi::message_type)(m.bytes[0] & 0xF0)) {
         case libremidi::message_type::NOTE_ON: {
             auto note = m.bytes[1];
@@ -224,6 +224,7 @@ void Synthimi::process_midi()
                     voices.erase(victim);
                 }
                 voices.emplace_back(note, ampl, rng);
+                voices.back().channel = ch;
                 voices.back().init(settings.rate * upsample_factor);
                 voices.back().set_freq(*this);
                 // The mono voice and the portamento are Mono's only: nothing in
@@ -244,7 +245,9 @@ void Synthimi::process_midi()
                     porta_cur_samples = 0;
                     porta_from = voices.back().main.pitch;
                     porta_to = voices.back().main.pitch;
-                    const bool had_released = mono.amp_adsr.released();
+                    // Cut by All Sound Off, the envelope is done but not released
+                    const bool had_released
+                        = mono.amp_adsr.released() || mono.amp_adsr.done();
                     mono = std::move(voices.back());
                     if (!had_released) {
                         mono.amp_adsr.resetSoft();
@@ -255,60 +258,166 @@ void Synthimi::process_midi()
                     }
                 }
             } else {
-                goto note_off; // hehe.jpg
-            }
-            // this is because some synths sadly send a note_on with vel. 0 to say note off
-            break;
-        }
-        case libremidi::message_type::NOTE_OFF: {
-        note_off:
-            for (auto it = voices.rbegin(); it != voices.rend();) {
-                if (it->main.pitch == m.bytes[1]) {
-                    switch (inputs.poly_mode) {
-                    case decltype(inputs.poly_mode.value)::Mono: {
-                        if (voices.size() == 1) {
-                            // The currently playing note needs release if we kill it.
-                            // The stack is empty: nothing is left to search, and the
-                            // messages after this one still have to be read.
-                            mono.stop();
-                            voices.clear();
-                            it = voices.rend();
-                            continue;
-                        } else {
-                            const bool sounding = it == voices.rbegin();
-                            it = decltype(it)(voices.erase(std::next(it).base()));
-
-                            // Back to the newest key still held, at once
-                            if (sounding) {
-                                porta_from = voices.back().main.pitch;
-                                porta_to = voices.back().main.pitch;
-                                porta_cur_samples = porta_samples;
-                            }
-                        }
-                        break;
-                    }
-                    case decltype(inputs.poly_mode.value)::Poly: {
-                        // We don't remove it directly, we just signal the ADSR that it gotta
-                        // start the release
-                        it->stop();
-                        ++it;
-                        // Deliberately NOT breaking out of the loop: one note-on
-                        // per note-off is the polite case, but a sequencer that
-                        // retriggers a held key, or any dropped note-off, leaves
-                        // the older voice gated forever. Releasing every voice
-                        // still sounding at this pitch cannot strand one.
-                        continue;
-                    }
-                    }
-                    break;
-                } else {
-                    ++it;
-                }
+                // Some synths send a note-on of velocity 0 for a note-off
+                note_off(note, ch);
             }
             break;
         }
+        case libremidi::message_type::NOTE_OFF:
+            note_off(m.bytes[1], ch);
+            break;
+        case libremidi::message_type::CONTROL_CHANGE:
+            controller(m.bytes[1], m.bytes[2], ch);
+            break;
         default:
             break;
+        }
+    }
+}
+
+void Synthimi::note_off(int note, int ch)
+{
+    auto& voices = this->voices.active;
+    for (auto it = voices.rbegin(); it != voices.rend();) {
+        if (it->main.pitch != note) {
+            ++it;
+            continue;
+        }
+        switch (inputs.poly_mode) {
+        case decltype(inputs.poly_mode.value)::Mono: {
+            if (voices.size() == 1) {
+                // The stack is empty: nothing is left to search, and the
+                // messages after this one still have to be read.
+                voices.clear();
+                let_go_mono(ch);
+                return;
+            }
+            const bool sounding = it == voices.rbegin();
+            voices.erase(std::next(it).base());
+
+            // Back to the newest key still held, at once
+            if (sounding) {
+                porta_from = voices.back().main.pitch;
+                porta_to = voices.back().main.pitch;
+                porta_cur_samples = porta_samples;
+            }
+            return;
+        }
+        case decltype(inputs.poly_mode.value)::Poly: {
+            // We don't remove it directly, we just signal the ADSR that it gotta
+            // start the release, or the pedal holds it
+            if (!it->amp_adsr.released()) {
+                if (pedal[it->channel])
+                    it->sustained = true;
+                else
+                    it->stop();
+            }
+            ++it;
+            // Deliberately NOT breaking out of the loop: one note-on
+            // per note-off is the polite case, but a sequencer that
+            // retriggers a held key, or any dropped note-off, leaves
+            // the older voice gated forever. Releasing every voice
+            // still sounding at this pitch cannot strand one.
+            continue;
+        }
+        }
+        return;
+    }
+}
+
+void Synthimi::let_go_mono(int ch)
+{
+    if (pedal[ch]) {
+        mono.sustained = true;
+        mono.channel = ch;
+    } else {
+        mono.stop();
+    }
+}
+
+void Synthimi::controller(int cc, int value, int ch)
+{
+    auto& voices = this->voices.active;
+    const bool is_mono = inputs.poly_mode == decltype(inputs.poly_mode.value)::Mono;
+    switch (cc) {
+    case 64:
+        set_pedal(ch, value >= 64);
+        break;
+    case 120: // all sound off
+    case 123: // all notes off
+    {
+        // 123 is a note-off for every key of the channel, which the pedal
+        // holds; 120 silences them at once, pedal included
+        if (cc == 120)
+            pedal[ch] = false;
+        if (is_mono) {
+            // The keys of this channel leave the stack
+            const bool had_keys = !voices.empty();
+            const bool top_gone = had_keys && voices.back().channel == ch;
+            erase_channel(ch);
+            const bool mono_gone = (had_keys && voices.empty())
+                                   || (!had_keys && mono.channel == ch);
+            if (cc == 120 && mono_gone) {
+                mono.amp_adsr.finish();
+                mono.filt_adsr.finish();
+                mono.sustained = false;
+                porta_from = -1;
+                porta_to = -1;
+            } else if (had_keys && voices.empty()) {
+                let_go_mono(ch);
+            } else if (top_gone) {
+                porta_from = voices.back().main.pitch;
+                porta_to = voices.back().main.pitch;
+                porta_cur_samples = porta_samples;
+            }
+        } else if (cc == 120) {
+            erase_channel(ch);
+        } else {
+            for (auto& v : voices) {
+                if (v.channel != ch || v.amp_adsr.released())
+                    continue;
+                if (pedal[ch])
+                    v.sustained = true;
+                else
+                    v.stop();
+            }
+        }
+        break;
+    }
+    case 121: // reset all controllers: the pedal is the only one Synthimi follows
+        set_pedal(ch, false);
+        break;
+    default:
+        break;
+    }
+}
+
+void Synthimi::erase_channel(int ch)
+{
+    auto& voices = this->voices.active;
+    voices.erase(
+        std::remove_if(
+            voices.begin(), voices.end(), [ch](const Voice& v) { return v.channel == ch; }),
+        voices.end());
+}
+
+void Synthimi::set_pedal(int ch, bool down)
+{
+    pedal[ch] = down;
+    if (down)
+        return;
+    if (inputs.poly_mode == decltype(inputs.poly_mode.value)::Mono) {
+        if (mono.sustained && mono.channel == ch) {
+            mono.sustained = false;
+            if (this->voices.active.empty())
+                mono.stop();
+        }
+        return;
+    }
+    for (auto& v : this->voices.active) {
+        if (v.channel == ch && v.sustained) {
+            v.sustained = false;
+            v.stop();
         }
     }
 }
