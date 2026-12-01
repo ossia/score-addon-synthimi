@@ -952,6 +952,7 @@ struct BlockParams
   float pegDepth{0.f};
   double rate{44100.};
   AntiAlias mode{AntiAlias::Wavetable};
+  float indexLimit{1.f};  // for the notes that start once a stolen voice faded out
 };
 
 // ============================================================================
@@ -1088,6 +1089,17 @@ struct VoiceGroup
   std::array<bool, Lanes> gate{};    // key currently held
   std::array<bool, Lanes> active{};  // still producing sound
   std::array<std::uint64_t, Lanes> age{};
+
+  // A stolen voice fades out over 3 ms, then the note that took it starts
+  struct Pending
+  {
+    int note{-1};  // -1: let go before it started
+    int channel{};
+    float velocity{};
+  };
+  std::array<bool, Lanes> stealing{};
+  std::array<Pending, Lanes> pending{};
+  std::array<float, Lanes> fade{1.f, 1.f, 1.f, 1.f};
 
   VoiceGroup() { note.fill(-1); }
 
@@ -1227,6 +1239,36 @@ struct VoiceGroup
       opGain[std::size_t(op)][lane] *= limit[std::size_t(op)];
   }
 
+  //! The voice of `lane` fades out, then plays this note
+  void steal(int lane, int midiNote, int ch, float vel, std::uint64_t stamp) noexcept
+  {
+    const auto sl = std::size_t(lane);
+    stealing[sl] = true;
+    pending[sl] = {midiNote, ch, vel};
+    gate[sl] = true;
+    age[sl] = stamp;
+  }
+
+  //! The lane, silent and free
+  void clear(int l) noexcept
+  {
+    const auto sl = std::size_t(l);
+    active[sl] = false;
+    gate[sl] = false;
+    note[sl] = -1;
+    for(int op = 0; op < NumOps; ++op)
+    {
+      const auto so = std::size_t(op);
+      inc[so][l] = 0.f;
+      phase[so][l] = 0.f;
+      z1[so][l] = 0.f;
+      z2[so][l] = 0.f;
+      prevMod[so][l] = 0.f;
+      prevWrap[so][l] = 0.f;
+      opGain[so][l] = 0.f;
+    }
+  }
+
   void noteOff(int lane) noexcept
   {
     gate[std::size_t(lane)] = false;
@@ -1266,6 +1308,33 @@ struct VoiceGroup
 
     for(int f = 0; f < frames; ++f)
     {
+      bool fading = false;
+      for(int l = 0; l < Lanes; ++l)
+      {
+        const auto sl = std::size_t(l);
+        if(!stealing[sl])
+          continue;
+        fade[sl] -= float(1. / (0.003 * bp.rate));
+        if(fade[sl] > 0.f)
+        {
+          fading = true;
+          continue;
+        }
+        // Faded out: the note it waited for starts now
+        stealing[sl] = false;
+        fade[sl] = 1.f;
+        const Pending p = pending[sl];
+        if(p.note >= 0)
+        {
+          noteOn(l, p.note, p.velocity, bp.rate, ops, matrix, bp.indexLimit, age[sl]);
+          channel[sl] = p.channel;
+        }
+        else
+        {
+          clear(l);
+        }
+      }
+
       // Global LFO pitch factor, shared by every lane...
       vec4 pitchFactor(bp.pitch[f]);
 
@@ -1313,6 +1382,8 @@ struct VoiceGroup
 
         env[std::size_t(op)] = vec4(e[0], e[1], e[2], e[3])
                                * opGain[std::size_t(op)] * vec4(am);
+        if(fading)
+          env[std::size_t(op)] = env[std::size_t(op)] * vec4(fade[0], fade[1], fade[2], fade[3]);
       }
 
       // --- 2. Delayed sources, used only on back edges. The two-sample
@@ -1385,7 +1456,7 @@ struct VoiceGroup
     for(int l = 0; l < Lanes; ++l)
     {
       const auto sl = std::size_t(l);
-      if(!active[sl] || gate[sl])
+      if(!active[sl] || gate[sl] || stealing[sl])
         continue;
 
       bool finished = true;
@@ -1393,21 +1464,7 @@ struct VoiceGroup
         finished &= envelopes[sl][std::size_t(op)].done();
 
       if(finished)
-      {
-        active[sl] = false;
-        note[sl] = -1;
-        for(int op = 0; op < NumOps; ++op)
-        {
-          const auto so = std::size_t(op);
-          inc[so][l] = 0.f;
-          phase[so][l] = 0.f;
-          z1[so][l] = 0.f;
-          z2[so][l] = 0.f;
-          prevMod[so][l] = 0.f;
-          prevWrap[so][l] = 0.f;
-          opGain[so][l] = 0.f;
-        }
-      }
+        clear(l);
     }
   }
 };
@@ -1727,9 +1784,21 @@ struct Fomo
       }
 
     const auto [g, l] = allocate(midiNote, ch);
-    groups[std::size_t(g)].noteOn(
-        l, midiNote, vel, sr, ops, matrix, indexLimit, stamp++);
-    groups[std::size_t(g)].channel[std::size_t(l)] = ch;
+    auto& grp = groups[std::size_t(g)];
+    const auto sl = std::size_t(l);
+    const bool retrigger
+        = grp.active[sl] && grp.gate[sl] && !grp.stealing[sl] && grp.note[sl] == midiNote
+          && grp.channel[sl] == ch;
+    if(grp.active[sl] && !retrigger)
+    {
+      // Another note still sounds there: cut at once, it would click
+      grp.steal(l, midiNote, ch, vel, stamp++);
+    }
+    else
+    {
+      grp.noteOn(l, midiNote, vel, sr, ops, matrix, indexLimit, stamp++);
+      grp.channel[sl] = ch;
+    }
 
     if(wasSilent)
       lfo.retrigger();
@@ -1739,9 +1808,18 @@ struct Fomo
   {
     for(auto& grp : groups)
       for(int l = 0; l < Lanes; ++l)
-        if(grp.active[std::size_t(l)] && grp.gate[std::size_t(l)]
-           && grp.note[std::size_t(l)] == midiNote && grp.channel[std::size_t(l)] == ch)
+      {
+        const auto sl = std::size_t(l);
+        if(grp.stealing[sl])
+        {
+          // Let go before it started: the fade just ends
+          if(grp.pending[sl].note == midiNote && grp.pending[sl].channel == ch)
+            grp.pending[sl].note = -1;
+        }
+        else if(grp.active[sl] && grp.gate[sl] && grp.note[sl] == midiNote
+                && grp.channel[sl] == ch)
           grp.noteOff(l);
+      }
   }
 
   void operator()(int frames)
@@ -1784,7 +1862,7 @@ struct Fomo
         &matrix,       &carriers, &ops,     &routing,
         pitchBuf.data(), lfoBuf.data(),
         pegAtk,        pegDcy,    pegDepth, sr,
-        inputs.aa_mode.value};
+        inputs.aa_mode.value, indexLimit};
 
     // --- Render.
     // The ADAA division leaves denormals in long release tails; if your host

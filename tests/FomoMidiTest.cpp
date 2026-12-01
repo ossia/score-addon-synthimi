@@ -161,3 +161,58 @@ TEST_CASE("FoMo renders a block with notes as the same blocks cut at the notes",
   REQUIRE(whole->outL.size() == cut->outL.size());
   CHECK(whole->outL == cut->outL);
 }
+
+namespace
+{
+float largest_step(const std::vector<float>& x, std::size_t from, std::size_t to)
+{
+  float step = 0.f;
+  for(std::size_t i = std::max<std::size_t>(from, 1); i < to && i < x.size(); i++)
+    step = std::max(step, std::abs(x[i] - x[i - 1]));
+  return step;
+}
+}
+
+// Every voice held, the next note takes the oldest one: what it played must
+// not stop dead. One loud sine voice, the oldest, among fifteen inaudible.
+TEST_CASE("FoMo takes over a stolen voice without a step", "[synthimi][fomo]")
+{
+  auto rig = std::make_unique<Rig>();
+  auto& in = rig->fomo.inputs;
+  auto cells = Synthimi::Fomo::defaultMatrix();
+  cells[1] = 0.f; // no FM: op 1 alone, a sine
+  in.matrix.value = cells;
+  in.vel_0.value = 1.f;
+  in.attack_0.value = 0.001f;
+  rig->push(0x90, 60, 127);
+  rig->run(0.05);
+  for(int n = 0; n < 15; n++)
+    rig->push(0x90, 61 + n, 1);
+  rig->run(0.1);
+  const auto steal = rig->outL.size();
+  const float steady = largest_step(rig->outL, steal - 2000, steal);
+  rig->push(0x90, 80, 1);
+  rig->run(0.05);
+  const float at_steal = largest_step(rig->outL, steal - 1, steal + 2000);
+  INFO("largest step: " << steady << " before, " << at_steal << " at the steal");
+  CHECK(at_steal < 1.5f * steady);
+
+  // The note that took the voice plays, once the old one faded out
+  auto playing = [&](int note) {
+    for(auto& g : rig->fomo.groups)
+      for(int l = 0; l < Synthimi::Lanes; l++)
+        if(g.active[std::size_t(l)] && g.gate[std::size_t(l)] && !g.stealing[std::size_t(l)]
+           && g.note[std::size_t(l)] == note)
+          return true;
+    return false;
+  };
+  CHECK(playing(80));
+  CHECK(!playing(60));
+
+  // A note let go while the voice it takes fades out never starts
+  rig->push(0x90, 81, 1);
+  rig->run(0.001);
+  rig->push(0x80, 81, 0);
+  rig->run(0.05);
+  CHECK(!playing(81));
+}
