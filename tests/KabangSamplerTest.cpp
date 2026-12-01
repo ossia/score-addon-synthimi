@@ -151,3 +151,29 @@ void check_filter_release(int key)
   CHECK(voice->filt_adsr.value() < 1e-3);
 }
 }
+
+TEST_CASE("Kabang releases the filter envelope with the note", "[synthimi][kabang]")
+{
+  check_filter_release<kbng::Kabang>(38);
+}
+
+TEST_CASE("Minibang releases the filter envelope with the note", "[synthimi][minibang]")
+{
+  check_filter_release<kbng::Minibang>(38);
+}
+
+TEST_CASE("Kabang releases the filter envelope at the end of the sample", "[synthimi][kabang]")
+{
+  Sample mono(1, rate / 10);
+  Rig<kbng::Kabang> rig;
+  auto& channel = rig.synth->inputs.s1;
+  channel.sample.soundfile = mono.view();
+  channel.filt_env_enable.value = true;
+  channel.filt_sustain.value = 1.f;
+  channel.amp_env_enable.value = true;
+  channel.amp_release.value = 1.f;
+  rig.note(0x90, 38, 100);
+  rig.render(rate / 5);
+  REQUIRE(channel.sample.voices.size() == 1);
+  CHECK(channel.sample.voices.front()->filt_adsr.released());
+}
