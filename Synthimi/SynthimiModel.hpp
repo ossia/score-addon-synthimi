@@ -118,16 +118,6 @@ struct Voice
       set_freq(synth);
     }
   }
-  void increment_pitch(Synthimi& synth, double p) noexcept
-  {
-    main.pitch += p;
-
-    for (int i = 0; i < 16; i++)
-    {
-      unison[i].pitch += p;
-    }
-    set_freq(synth);
-  }
 
   void init(double rate)
   {
