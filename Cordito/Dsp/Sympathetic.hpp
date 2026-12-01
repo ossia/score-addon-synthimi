@@ -211,8 +211,9 @@ struct SympBank
     return f >= kMinF0 && f <= rate / 10.;
   }
 
-  //! Tunes a string to a note, for the decay and the rate of the bank
-  void tune(SympString& s, double note) noexcept
+  //! The loss, gain and delay of a string on a note, for the decay and the
+  //! rate of the bank. The loss filter's state is left to the caller.
+  void design(SympString& s, double note) noexcept
   {
     const double fs = rate, dec = decay;
     const double f = 440. * std::exp2((note - 69.) / 12.);
@@ -221,8 +222,6 @@ struct SympBank
     // Sympathetic strings are damped more than the played ones, and
     // brighter: they shimmer.
     s.loss = designLoss(f, fs, dec, 0.35, std::min(kTopFreq * fs, std::max(4000., 4. * f)), pmax);
-    s.loss.y = 0.;
-    s.dc.setCutoff(1., fs);
     // A loop of per-period gain g driven at its own pitch builds up to
     // 1 / (1 - g) times its input. With strings tuned to the notes played,
     // that makes the bank an amplifier, driving the output far into the
@@ -231,9 +230,36 @@ struct SympBank
     const double tau = phaseDelay(s.loss.response(kTwoPi * f / fs), kTwoPi * f / fs);
     s.d = std::max(2., period - tau);
     s.note = note;
+  }
+
+  //! Tunes a string to a note, for the decay and the rate of the bank
+  void tune(SympString& s, double note) noexcept
+  {
+    design(s, note);
+    s.loss.y = 0.;
+    s.dc.setCutoff(1., rate);
     s.cur = bend == 0. ? s.d : bent(s);
     s.glide = 0;
     taps(s);
+  }
+
+  //! A string on the same note at the bank's new decay. What rings in it
+  //! goes on: the loss filter keeps its state, and the delay, which the
+  //! filter's phase changes a little, glides to its new length over a
+  //! control period, as a bend does. Retuning it would zero the filter's
+  //! state: a break in the sound at every step of an automated Decay.
+  void redecay(SympString& s) noexcept
+  {
+    const double y = s.loss.y;
+    design(s, s.note);
+    s.loss.y = y;
+    const double to = bend == 0. ? s.d : bent(s);
+    if(to != s.cur)
+    {
+      s.end = to;
+      s.step = (to - s.cur) / kCtrl;
+      s.glide = kCtrl;
+    }
   }
 
   //! The whole part and the Lagrange weights of the delay a string reads
@@ -409,7 +435,7 @@ struct SympBank
     {
       decay = dec;
       for(int i = 0; i < count; i++)
-        tune(strings[std::size_t(i)], strings[std::size_t(i)].note);
+        redecay(strings[std::size_t(i)]);
     }
     tuning = t;
     std::array<double, kMaxSymp> iv{};
@@ -428,8 +454,16 @@ struct SympBank
     if(const SympTuning base = followedTuning(t); base != SympTuning::Off)
       return configureFollowing(t, base, dec);
     const bool follows = t == SympTuning::Follow;
-    if(t == tuning && r == root && dec == decay && !(follows && followDirty))
+    const bool same = t == tuning && r == root && !(follows && followDirty);
+    if(same && dec == decay)
       return;
+    if(same)
+    {
+      decay = dec;
+      for(int i = 0; i < count; i++)
+        redecay(strings[std::size_t(i)]);
+      return;
+    }
     tuning = t;
     root = r;
     decay = dec;

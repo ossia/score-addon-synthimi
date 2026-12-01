@@ -2415,3 +2415,67 @@ TEST_CASE("Cordito: what (follow) costs to give out its strings", "[synthimi][co
   }
   std::printf("(follow) storm hash: %016llx\n", (unsigned long long)h);
 }
+
+namespace
+{
+//! The largest step of the second difference of the mono sum over
+//! `seconds`, rendered sample by sample: a break in the sound shows in it.
+//! `each` is called before every sample with its index.
+template <typename F>
+double roughness(Rig& rig, Params& p, double seconds, F&& each)
+{
+  double worst = 0., a = 0., b = 0.;
+  const int n = int(seconds * rig.fs);
+  for(int i = 0; i < n; i++)
+  {
+    each(i);
+    double xl = 0., xr = 0.;
+    rig.s->render(p, &xl, &xr, 1);
+    const double x = xl + xr;
+    if(i >= 2)
+      worst = std::max(worst, std::abs(x - 2. * a + b));
+    b = a;
+    a = x;
+  }
+  return worst;
+}
+}
+
+TEST_CASE("Cordito: Symp. Decay moves under ringing strings without a click",
+          "[synthimi][cordito]")
+{
+  for(SympTuning t : {SympTuning::MajorFollow, SympTuning::Major, SympTuning::Follow})
+  {
+    INFO("tuning " << int(t));
+    Params p = following(t);
+    p.sympRoot = 48;
+    Rig rig;
+    const auto& bank = rig.s->sympathetic();
+    rig.on(48, 110, p);
+    rig.run(0.5, p);
+    rig.off(48, p);
+    rig.run(0.3, p);
+    const double calm = roughness(rig, p, 0.1, [](int) {});
+    REQUIRE(calm > 0.);
+    const double b0 = bank.strings[0].loss.b;
+    // Automation: a new value every 64 samples, 8 s down to 2 s and back
+    g_allocs = 0;
+    g_watch = true;
+    const double rough = roughness(rig, p, 0.4, [&](int i) {
+      if(i % 64 == 0)
+        p.sympDecay = 2. + 6. * std::abs(1. - i / (0.2 * rig.fs));
+    });
+    g_watch = false;
+    INFO("calm " << calm << " under automation " << rough);
+    CHECK(g_allocs == 0);
+    CHECK(rough < 3. * calm);
+    // It still reaches the strings, and they still ring
+    p.sympDecay = 1.;
+    rig.run(0.01, p);
+    CHECK(bank.strings[0].loss.b != b0);
+    CHECK(rms(mono(rig, 0.1, p), rig.fs, 0., 0.1) > 1e-5);
+    // In tune: the delay the string reads is the one it is tuned with
+    for(int i = 0; i < bank.count; i++)
+      CHECK(bank.strings[std::size_t(i)].cur == bank.strings[std::size_t(i)].d);
+  }
+}
