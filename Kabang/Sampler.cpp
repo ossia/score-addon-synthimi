@@ -166,10 +166,21 @@ void sampler::process_frame(voice& v, double& out_l, double& out_r)
       }
       if(v.read_position < sf.frames)
       {
-        samples[0] = sf.data[0][v.read_position];
-        samples[1] = mono ? 0.f : sf.data[1][v.read_position];
-        v.read_position++;
-        v.rubberBand->process(in_arr, 1, false);
+        // As many frames as its next chunk needs, at once: a note's first
+        // output frame needs a whole window of input, about a thousand frames
+        constexpr int chunk = 256;
+        float l[chunk], r[chunk];
+        const int64_t required
+            = std::max<int64_t>(1, int64_t(v.rubberBand->getSamplesRequired()));
+        const int n = int(std::min({required, int64_t(chunk), sf.frames - v.read_position}));
+        for(int i = 0; i < n; i++)
+        {
+          l[i] = sf.data[0][v.read_position + i];
+          r[i] = mono ? 0.f : sf.data[1][v.read_position + i];
+        }
+        v.read_position += n;
+        const float* chunk_in[2]{l, r};
+        v.rubberBand->process(chunk_in, n, false);
       }
       else
       {
