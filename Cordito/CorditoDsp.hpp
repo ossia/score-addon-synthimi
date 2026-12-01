@@ -179,7 +179,9 @@ class Synth
 public:
   //! Allocates every buffer for the sample rate: the only allocation. The
   //! host calls it again, on the audio thread, when its buffer size grows:
-  //! for the same rate it keeps everything as it is.
+  //! for the same rate it keeps everything as it is, the keys held, the
+  //! pedals and the wheels included, since none of them moved. At another
+  //! rate everything starts again from rest.
   void prepare(double rate)
   {
     const double r = (rate > 0. && finite(rate)) ? std::clamp(rate, 8000., 384000.) : 48000.;
@@ -209,6 +211,10 @@ public:
     symp.tuning = SympTuning::Off;
     symp.root = -1;
     symp.keyCount = 0;
+    // The wheels are at rest again (channels, below): so is the bank
+    symp.bend = 0.;
+    symp.bending = false;
+    sympBendChannel = 0;
     symp.clear();
 
     body.type = Body::None;

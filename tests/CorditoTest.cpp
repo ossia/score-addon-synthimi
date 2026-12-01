@@ -2580,3 +2580,49 @@ TEST_CASE("Cordito: a string a tuning stops is not driven while the others fade"
     bank.tick(0., 1., l, r);
   CHECK(bank.count == 4);
 }
+
+TEST_CASE("Cordito: prepare() keeps the bank's keys and bend at the same rate, not at another",
+          "[synthimi][cordito]")
+{
+  Params p = bending(SympTuning::OctavesFollow, true);
+  p.bendRange = 12.;
+  Rig rig;
+  const auto& bank = rig.s->sympathetic();
+  rig.on(48, 110, p, 3);
+  rig.run(0.3, p);
+  wheel(rig, 1., p, 3);
+  rig.run(0.1, p);
+  const double bent = bank.bend;
+  REQUIRE(bent > 11.);
+  REQUIRE(!bank.bending);
+  const auto strings = tuned(rig);
+
+  // The same rate, as when the host's buffer grows: the key is still down,
+  // the wheel still up, and the bank as it was
+  rig.s->prepare(rig.fs);
+  CHECK(bank.keyCount == 1);
+  CHECK(bank.bend == bent);
+  rig.run(0.05, p);
+  CHECK(bank.bend == bent);
+  CHECK(tuned(rig) == strings);
+  CHECK(rms(mono(rig, 0.05, p), rig.fs, 0., 0.05) > 1e-4);
+
+  // Another rate: everything starts again, the wheels at rest. A note then
+  // tunes the bank where it is, without gliding from the old bend
+  rig.s->prepare(44100.);
+  rig.fs = rig.s->sampleRate();
+  CHECK(bank.keyCount == 0);
+  CHECK(bank.bend == 0.);
+  CHECK(!bank.bending);
+  rig.on(48, 110, p);
+  rig.run(1. / rig.fs, p);
+  REQUIRE(bank.count > 0);
+  for(int i = 0; i < bank.count; i++)
+  {
+    const auto& s = bank.strings[std::size_t(i)];
+    CHECK(s.cur == s.d);
+    CHECK(s.glide == 0);
+  }
+  rig.run(0.1, p);
+  CHECK(bank.bend == 0.);
+}
