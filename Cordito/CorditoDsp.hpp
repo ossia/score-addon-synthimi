@@ -922,6 +922,7 @@ private:
       // Off: forget what rang, or turning it on again resumes it
       symp.configure(SympTuning::Off, p.sympRoot, p.sympDecay, fs);
       symp.clear();
+      symp.count = 0;
     }
     symp.bendTo(
         p.sympBend ? channels[std::size_t(sympBendChannel)].bend * p.bendRange : 0.);
