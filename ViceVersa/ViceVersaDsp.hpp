@@ -803,14 +803,10 @@ private:
   {
     // In any mode: a note held in Mono, released in Poly, is no longer held
     monoStack.remove(note, ch);
-    if(p.play != PlayMode::Poly)
-    {
-      monoNoteOff(note, ch);
-      return;
-    }
     const bool pedal = channels[std::size_t(ch)].sustain;
+    // In any mode: a note queued on a stolen voice in Poly still waits for
+    // it after a switch to Mono
     for(auto& v : voices)
-    {
       if(v.state == Voice::Stealing && v.pendingNote == note && v.pendingChannel == ch)
       {
         // Still waiting for its voice: it will start sustained, or not at all
@@ -819,6 +815,13 @@ private:
         else
           v.pendingNote = -1;
       }
+    if(p.play != PlayMode::Poly)
+    {
+      monoNoteOff(note, ch);
+      return;
+    }
+    for(auto& v : voices)
+    {
       if(v.state == Voice::Active && v.note == note && v.channel == ch && v.held)
       {
         v.held = false;

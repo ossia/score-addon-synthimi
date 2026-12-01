@@ -1813,3 +1813,42 @@ TEST_CASE("The allocation counter sees every kind of allocation", "[viceversa][r
   std::free(f);
 #endif
 }
+
+TEST_CASE("A note waiting for a stolen voice, released in Mono, does not start",
+          "[viceversa][robustness]")
+{
+  auto p = plain(BankId::SineSaw, 0.f);
+  p.aR = 0.05f;
+  p.voices = 1;
+  p.sanitize();
+  for(bool pedal : {false, true})
+  {
+    INFO((pedal ? "pedal down" : "no pedal"));
+    Rig rig;
+    const auto& v = rig.s->voices[0];
+    rig.on(60, 100, p);
+    rig.run(0.05, p);
+    rig.on(62, 100, p);
+    REQUIRE(v.state == Synth::Voice::Stealing);
+    REQUIRE(v.pendingNote == 62);
+    // Into Mono before the fade ends, and the waiting key let go
+    auto q = p;
+    q.play = PlayMode::Mono;
+    if(pedal)
+      rig.send(0xB0, 64, 127, q);
+    rig.off(62, q);
+    rig.off(60, q);
+    rig.run(0.01, q);
+    if(pedal)
+    {
+      // Under the pedal it sounds, held by it
+      CHECK(v.state == Synth::Voice::Active);
+      CHECK(v.note == 62);
+      CHECK_FALSE(v.held);
+      CHECK(v.sustained);
+      rig.send(0xB0, 64, 0, q);
+    }
+    rig.run(2., q);
+    CHECK(rig.s->activeVoices() == 0);
+  }
+}
