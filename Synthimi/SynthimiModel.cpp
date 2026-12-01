@@ -635,6 +635,7 @@ Frame Voice::run(Synthimi& synth)
 void Voice::stop()
 {
   this->amp_adsr.release();
+  this->filt_adsr.release();
 }
 
 }
