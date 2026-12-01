@@ -1814,9 +1814,70 @@ public:
 
   using tick = halp::tick;
 
+  //! A note of `key`: strikes its channels now and chokes their groups
+  void hit(int key, float vel)
+  {
+    for_each_channel([&](const DrumChannel& c, ChannelState& st) {
+      if(key == c.midi_key)
+        c.schedule(st, 0, vel, sr);
+    });
+    // Each channel the key plays chokes its own group: a key on two channels
+    // in two groups chokes both
+    for_each_channel([&](const DrumChannel& struck, ChannelState&) {
+      if(key != struck.midi_key || struck.choke.value == 0)
+        return;
+      for_each_channel([&](const DrumChannel& c, ChannelState& other) {
+        if(c.choke.value == struck.choke.value && key != c.midi_key)
+          c.chokeNow(other, sr);
+      });
+    });
+  }
+
+  //! Drums played from the UI, choking their group like a note
+  void play_pending()
+  {
+    int i = 0;
+    for_each_channel([&](const DrumChannel& played, ChannelState& st) {
+      if(pending_plays & (1u << i++))
+      {
+        played.schedule(st, 0, 0.8f, sr);
+        if(played.choke.value != 0)
+        {
+          for_each_channel([&](const DrumChannel& c, ChannelState& other) {
+            if(&c != &played && c.choke.value == played.choke.value)
+              c.chokeNow(other, sr);
+          });
+        }
+      }
+    });
+    pending_plays = 0;
+  }
+
   void operator()(halp::tick t)
   {
     const int frames = t.frames;
+    double* outL = outputs.audio.samples[0];
+    double* outR = outputs.audio.samples[1];
+    for(int f = 0; f < frames; ++f)
+    {
+      outL[f] = 0.;
+      outR[f] = 0.;
+    }
+
+    // Sample-accurate: render up to each note, then strike it, so that a
+    // choke only cuts what sounds before it
+    int pos = 0;
+    auto renderUntil = [&](int end) {
+      if(end <= pos)
+        return;
+      // The drums played from the UI start the block, after its notes at 0
+      if(pos == 0 && pending_plays != 0)
+        play_pending();
+      for_each_channel([&](const DrumChannel& c, ChannelState& st) {
+        c.run(st, end - pos, outL + pos, outR + pos, sr, inputs.volume);
+      });
+      pos = end;
+    };
 
     for(auto& msg : inputs.midi)
     {
@@ -1832,61 +1893,14 @@ public:
       if(status != 0x90 || vel == 0)
         continue;
 
-      // std::clamp with lo > hi is UB, and hosts do call with zero frames
-      // (freewheeling, transport edges).
-      const int offset
-          = (frames > 0) ? std::clamp(int(msg.timestamp), 0, frames - 1) : 0;
-
-      int group = 0;
-      for_each_channel([&](const DrumChannel& c, ChannelState& st) {
-        if(key == c.midi_key)
-        {
-          c.schedule(st, offset, float(vel) / 127.f, sr);
-          if(c.choke.value != 0)
-            group = c.choke.value;
-        }
-      });
-
-      if(group != 0)
-      {
-        for_each_channel([&](const DrumChannel& c, ChannelState& st) {
-          if(c.choke.value == group && key != c.midi_key)
-            c.chokeNow(st, sr);
-        });
-      }
+      // A message stamped before the previous one is applied right after it
+      renderUntil(std::clamp(int(msg.timestamp), pos, std::max(frames - 1, pos)));
+      hit(key, float(vel) / 127.f);
     }
 
-    // Drums played from the UI, choking their group like a note
-    if(pending_plays != 0)
-    {
-      int i = 0;
-      for_each_channel([&](const DrumChannel& played, ChannelState& st) {
-        if(pending_plays & (1u << i++))
-        {
-          played.schedule(st, 0, 0.8f, sr);
-          if(played.choke.value != 0)
-          {
-            for_each_channel([&](const DrumChannel& c, ChannelState& other) {
-              if(&c != &played && c.choke.value == played.choke.value)
-                c.chokeNow(other, sr);
-            });
-          }
-        }
-      });
-      pending_plays = 0;
-    }
-
-    double* outL = outputs.audio.samples[0];
-    double* outR = outputs.audio.samples[1];
-    for(int f = 0; f < frames; ++f)
-    {
-      outL[f] = 0.;
-      outR[f] = 0.;
-    }
-
-    for_each_channel([&](const DrumChannel& c, ChannelState& st) {
-      c.run(st, frames, outL, outR, sr, inputs.volume);
-    });
+    if(pending_plays != 0 && pos == 0)
+      play_pending();
+    renderUntil(frames);
   }
 
   // ---------------------------------------------------------------- ui
