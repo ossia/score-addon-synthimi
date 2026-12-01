@@ -81,3 +81,50 @@ TEST_CASE("Synthimi in mono plays the notes after the last key let go", "[synthi
   rig->off(62);
   CHECK(rig->run(3.) < 1e-4);
 }
+
+TEST_CASE("Synthimi glides from where the pitch is when a glide is retargeted", "[synthimi]")
+{
+  auto rig = std::make_unique<Rig>(1);
+  rig->mode(Rig::Mode::Mono);
+  rig->s.inputs.portamento.value = 0.1f;
+  rig->on(60);
+  rig->run(0.05);
+  rig->on(64);
+  rig->run(0.05); // half way to 64
+  const double mid = rig->s.mono.main.pitch;
+  CHECK(mid > 61.);
+  CHECK(mid < 63.);
+
+  rig->on(67);
+  double prev = mid, highest = mid, largest_step = 0.;
+  for(int i = 0; i < 9600; i++)
+  {
+    rig->block();
+    const double p = rig->s.mono.main.pitch;
+    highest = std::max(highest, p);
+    largest_step = std::max(largest_step, std::abs(p - prev));
+    prev = p;
+  }
+  // Up to 67 in 0.1 s, never past it, by steps of a glide
+  CHECK(highest <= 67. + 1e-9);
+  CHECK(prev == 67.);
+  CHECK(largest_step < 2. * (67. - mid) / 4800.);
+}
+
+TEST_CASE("Synthimi with no portamento goes straight to the next legato note", "[synthimi]")
+{
+  auto rig = std::make_unique<Rig>(1);
+  rig->mode(Rig::Mode::Mono);
+  rig->s.inputs.portamento.value = 0.f;
+  rig->on(60);
+  rig->run(0.05);
+  rig->on(62);
+  double highest = 0.;
+  for(int i = 0; i < 64; i++)
+  {
+    rig->block();
+    highest = std::max(highest, rig->s.mono.main.pitch);
+  }
+  CHECK(highest == 62.);
+  CHECK(rig->s.mono.main.pitch == 62.);
+}

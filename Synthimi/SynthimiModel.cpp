@@ -232,15 +232,13 @@ void Synthimi::process_midi()
                 if (inputs.poly_mode != decltype(inputs.poly_mode.value)::Mono) {
                     // Poly: the voice list is what sounds
                 } else if (voices.size() >= 2) {
-                    porta_samples = 0.1
-                                    + this->inputs.portamento * upsample_factor
-                                          * this->settings.rate;
-                    if (porta_cur_samples > 0) {
-                        porta_cur_samples = 0;
-                    } else {
-                        porta_from = voices[voices.size() - 2].main.pitch;
-                    }
-                    porta_to = voices[voices.size() - 1].main.pitch;
+                    // From where the pitch is now, which a glide still under way
+                    // has not brought to its note yet
+                    porta_samples = this->inputs.portamento * upsample_factor
+                                    * this->settings.rate;
+                    porta_cur_samples = 0;
+                    porta_from = mono.main.pitch;
+                    porta_to = voices.back().main.pitch;
                 } else {
                     porta_samples = 0;
                     porta_cur_samples = 0;
@@ -277,14 +275,14 @@ void Synthimi::process_midi()
                             it = voices.rend();
                             continue;
                         } else {
+                            const bool sounding = it == voices.rbegin();
                             it = decltype(it)(voices.erase(std::next(it).base()));
 
-                            if (voices.size() >= 2) {
-                                porta_from = voices[voices.size() - 2].main.pitch;
-                                porta_to = voices[voices.size() - 1].main.pitch;
-                            } else {
+                            // Back to the newest key still held, at once
+                            if (sounding) {
                                 porta_from = voices.back().main.pitch;
                                 porta_to = voices.back().main.pitch;
+                                porta_cur_samples = porta_samples;
                             }
                         }
                         break;
@@ -343,11 +341,13 @@ void Synthimi::process_voices(int frames, double* l, double* r)
 
       for (int i = 0; i < upsample_frames; i++)
       {
-        if (porta_cur_samples < porta_samples && porta_to != porta_from)
+        if (porta_cur_samples < porta_samples)
         {
-          const double porta_increment = (porta_to - porta_from) / porta_samples;
           porta_cur_samples++;
-          mono.increment_pitch(*this, porta_increment);
+          // The length is not a whole number of samples: the last step lands on
+          // the note, not past it
+          const double t = std::min(1., porta_cur_samples / porta_samples);
+          mono.set_pitch(*this, porta_from + (porta_to - porta_from) * t);
         }
         else
         {
