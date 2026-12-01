@@ -502,6 +502,14 @@ struct DelayLine
       y += c.h[std::size_t(k)] * at(m + k - Lagrange8::kBefore);
     return y;
   }
+  //! Silences what the next reads find, from at(1) to at(n), and only that
+  void clearLast(int n) noexcept
+  {
+    n = std::clamp(n, 0, mask + 1);
+    w = 0;
+    if(buf)
+      std::memset(buf + (mask + 1 - n), 0, sizeof(float) * std::size_t(n));
+  }
   void write(double x) noexcept
   {
     buf[w] = float(x);

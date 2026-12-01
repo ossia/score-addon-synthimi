@@ -41,6 +41,13 @@ inline constexpr int kDispStages = 4;
 inline constexpr int kNotches = 4;
 //! Lowest fundamental a string can be bent to; sizes the delay lines
 inline constexpr double kMinF0 = 20.;
+//! The widest Bend Range, in semitones
+inline constexpr double kMaxBendRange = 48.;
+//! MPE gives the manager channel's bend 2 semitones by default
+inline constexpr double kManagerBendRange = 2.;
+//! The lowest a sympathetic string is bent to by the wheel: the lowest
+//! string, Bend Range at its widest and the manager channel's bend added
+inline const double kMinBentF0 = kMinF0 * std::exp2(-(kMaxBendRange + kManagerBendRange) / 12.);
 //! The highest frequency, as a share of the rate, that a partial, a body
 //! mode or a filter corner is put at
 inline constexpr double kTopFreq = 0.45;
@@ -319,7 +326,7 @@ struct Params
     couplingDetune = sane(couplingDetune, 0., 1., 1.);
     playMode = saneEnum(playMode, kPlayModeCount);
     glide = sane(glide, 0., 2., 0.);
-    bendRange = sane(bendRange, 0., 48., 2.);
+    bendRange = sane(bendRange, 0., kMaxBendRange, 2.);
     velForce = sane(velForce, 0., 1., 0.7);
     pressure = saneEnum(pressure, kPressureCount);
     spread = sane(spread, 0., 1., 0.5);
