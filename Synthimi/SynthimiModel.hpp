@@ -14,6 +14,7 @@
 #include <ossia/detail/math.hpp>
 #include <rnd/random.hpp>
 
+#include <cstdint>
 #include <memory>
 
 namespace Synthimi
@@ -76,6 +77,22 @@ struct Frame
   double l, r;
 };
 
+//! xorshift32, one per instance: std::rand's state is shared by the whole
+//! process and taken under a lock
+struct Random
+{
+  std::uint32_t state = 0x9E3779B9u;
+
+  //! In [0, 1]
+  double uniform() noexcept
+  {
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    return state * (1. / 4294967295.);
+  }
+};
+
 static constexpr int oscillators = 4;
 struct Subvoice
 {
@@ -93,16 +110,16 @@ struct Voice
   Voice(Voice&&) noexcept = default;
   Voice& operator=(const Voice&) noexcept = delete;
   Voice& operator=(Voice&&) noexcept = default;
-  explicit Voice(double pitch, double ampl) noexcept
+  explicit Voice(double pitch, double ampl, Random& rng) noexcept
   {
     main.pitch = pitch;
     main.ampl = ampl;
     main.pan = 0.5;
     for (int i = 0; i < 16; i++)
     {
-      unison[i].pitch = pitch + 1. * (double(rand()) / RAND_MAX) * (i / 16.);
+      unison[i].pitch = pitch + 1. * rng.uniform() * (i / 16.);
       unison[i].ampl = ampl * ((16. - i) / 16.);
-      unison[i].pan = abs((double(rand()) / RAND_MAX)) / 8. + (0.5 - 1. / 8.);
+      unison[i].pan = rng.uniform() / 8. + (0.5 - 1. / 8.);
     }
   }
 
@@ -300,6 +317,7 @@ public:
   // These don't go as input or output, just as plain struct members
   Voices voices;
   Voice mono;
+  Random rng;
   double porta_samples{};
   double porta_cur_samples{};
   double porta_from = -1;

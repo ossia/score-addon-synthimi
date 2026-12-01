@@ -223,7 +223,7 @@ void Synthimi::process_midi()
                         victim = voices.begin();
                     voices.erase(victim);
                 }
-                voices.emplace_back(note, ampl);
+                voices.emplace_back(note, ampl, rng);
                 voices.back().init(settings.rate * upsample_factor);
                 voices.back().set_freq(*this);
                 // The mono voice and the portamento are Mono's only: nothing in
@@ -406,7 +406,7 @@ void Synthimi::postprocess(int frames, double* l, double* r)
   }
 }
 
-static double wave(Waveform::enum_type t, const double ph) noexcept
+static double wave(Waveform::enum_type t, const double ph, Random& rng) noexcept
 {
   switch (t)
   {
@@ -420,7 +420,7 @@ static double wave(Waveform::enum_type t, const double ph) noexcept
     case Waveform::Sawtooth:
       return kfr::sawtooth(ph);
     case Waveform::Noise:
-      return 2. * double(std::rand()) / RAND_MAX - 1.;
+      return 2. * rng.uniform() - 1.;
   }
 }
 
@@ -467,22 +467,22 @@ HALP_INLINE_FLATTEN double Subvoice::run(Voice& v, Synthimi& s)
     case decltype(p.matrix)::S: // Sum
     {
       if (a0 != 0.)
-        x += 0.25 * a0 * wave(p.osc0_waveform, this->phase[0]);
+        x += 0.25 * a0 * wave(p.osc0_waveform, this->phase[0], s.rng);
       if (a1 != 0.)
-        x += 0.25 * a1 * wave(p.osc1_waveform, this->phase[1]);
+        x += 0.25 * a1 * wave(p.osc1_waveform, this->phase[1], s.rng);
       if (a2 != 0.)
-        x += 0.25 * a2 * wave(p.osc2_waveform, this->phase[2]);
+        x += 0.25 * a2 * wave(p.osc2_waveform, this->phase[2], s.rng);
       if (a3 != 0.)
-        x += 0.25 * a3 * wave(p.osc3_waveform, this->phase[3]);
+        x += 0.25 * a3 * wave(p.osc3_waveform, this->phase[3], s.rng);
 
       break;
     }
     case decltype(p.matrix)::C: // Chain
     {
-      if (a0 != 0.) wf[0] = a0 * wave(p.osc0_waveform, this->phase[0]);
-      if (a1 != 0.) wf[1] = a1 * wave(p.osc1_waveform, wf[0] + this->phase[1]);
-      if (a2 != 0.) wf[2] = a2 * wave(p.osc2_waveform, wf[1] + this->phase[2]);
-      if (a3 != 0.) wf[3] = a3 * wave(p.osc3_waveform, wf[2] + this->phase[3]);
+      if (a0 != 0.) wf[0] = a0 * wave(p.osc0_waveform, this->phase[0], s.rng);
+      if (a1 != 0.) wf[1] = a1 * wave(p.osc1_waveform, wf[0] + this->phase[1], s.rng);
+      if (a2 != 0.) wf[2] = a2 * wave(p.osc2_waveform, wf[1] + this->phase[2], s.rng);
+      if (a3 != 0.) wf[3] = a3 * wave(p.osc3_waveform, wf[2] + this->phase[3], s.rng);
 
       x = wf[3];
 
@@ -490,10 +490,10 @@ HALP_INLINE_FLATTEN double Subvoice::run(Voice& v, Synthimi& s)
     }
     case decltype(p.matrix)::CSP: // Chain Sum +
     {
-      if (a0 != 0.) wf[0] = a0 * wave(p.osc0_waveform, this->phase[0]);
-      if (a1 != 0.) wf[1] = a1 * wave(p.osc1_waveform, wf[0] + this->phase[1]);
-      if (a2 != 0.) wf[2] = a2 * wave(p.osc2_waveform, this->phase[2]);
-      if (a3 != 0.) wf[3] = a3 * wave(p.osc3_waveform, wf[2] + this->phase[3]);
+      if (a0 != 0.) wf[0] = a0 * wave(p.osc0_waveform, this->phase[0], s.rng);
+      if (a1 != 0.) wf[1] = a1 * wave(p.osc1_waveform, wf[0] + this->phase[1], s.rng);
+      if (a2 != 0.) wf[2] = a2 * wave(p.osc2_waveform, this->phase[2], s.rng);
+      if (a3 != 0.) wf[3] = a3 * wave(p.osc3_waveform, wf[2] + this->phase[3], s.rng);
 
       x = 0.5 * (wf[1] + wf[3]);
 
@@ -501,10 +501,10 @@ HALP_INLINE_FLATTEN double Subvoice::run(Voice& v, Synthimi& s)
     }
     case decltype(p.matrix)::CST: // Chain Sum *
     {
-      if (a0 != 0.) wf[0] = a0 * wave(p.osc0_waveform, this->phase[0]);
-      if (a1 != 0.) wf[1] = a1 * wave(p.osc1_waveform, wf[0] * this->phase[1]);
-      if (a2 != 0.) wf[2] = a2 * wave(p.osc2_waveform, this->phase[2]);
-      if (a3 != 0.) wf[3] = a3 * wave(p.osc3_waveform, wf[2] * this->phase[3]);
+      if (a0 != 0.) wf[0] = a0 * wave(p.osc0_waveform, this->phase[0], s.rng);
+      if (a1 != 0.) wf[1] = a1 * wave(p.osc1_waveform, wf[0] * this->phase[1], s.rng);
+      if (a2 != 0.) wf[2] = a2 * wave(p.osc2_waveform, this->phase[2], s.rng);
+      if (a3 != 0.) wf[3] = a3 * wave(p.osc3_waveform, wf[2] * this->phase[3], s.rng);
 
       x = 0.5 * (wf[1] + wf[3]);
 
@@ -512,10 +512,10 @@ HALP_INLINE_FLATTEN double Subvoice::run(Voice& v, Synthimi& s)
     }
     case decltype(p.matrix)::CSC: // Chain Sum Chain
     {
-      if (a0 != 0.) wf[0] = a0 * wave(p.osc0_waveform, this->phase[0]);
-      if (a1 != 0.) wf[1] = a1 * wave(p.osc1_waveform, wf[0] + this->phase[1]);
-      if (a2 != 0.) wf[2] = a2 * wave(p.osc2_waveform, this->phase[2]);
-      if (a3 != 0.) wf[3] = a3 * wave(p.osc3_waveform, wf[1] + wf[2] + this->phase[3]);
+      if (a0 != 0.) wf[0] = a0 * wave(p.osc0_waveform, this->phase[0], s.rng);
+      if (a1 != 0.) wf[1] = a1 * wave(p.osc1_waveform, wf[0] + this->phase[1], s.rng);
+      if (a2 != 0.) wf[2] = a2 * wave(p.osc2_waveform, this->phase[2], s.rng);
+      if (a3 != 0.) wf[3] = a3 * wave(p.osc3_waveform, wf[1] + wf[2] + this->phase[3], s.rng);
 
       x = wf[3];
 
