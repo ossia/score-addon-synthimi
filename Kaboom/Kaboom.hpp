@@ -707,6 +707,8 @@ struct AttackDecay
   float target{0.f};
   float attackInc{1.f};
   float decayCoef{0.999f};
+  //! Step of the attack, per sample; negative when it goes down to its peak
+  float inc{0.f};
   bool attacking{false};
 
   void set(float attackSec, float decaySec, double sr) noexcept
@@ -718,9 +720,29 @@ struct AttackDecay
   void trigger(float peak) noexcept
   {
     target = peak;
+    inc = target * attackInc;
     attacking = attackInc < 1.f;
     if(!attacking)
       value = peak;
+  }
+
+  /*! As trigger(), from the level it is at to `peak`, in `minSteps` samples
+   *  at least. It scales a resonator that still rings from the previous
+   *  strike: a jump of the level there is a click.
+   */
+  void retrigger(float peak, float minSteps) noexcept
+  {
+    if(value < 1e-5f)
+    {
+      trigger(peak);
+      return;
+    }
+    target = peak;
+    const float attackSteps
+        = attackInc < 1.f && peak > 0.f ? std::abs(peak - value) / (peak * attackInc) : 0.f;
+    const float steps = std::max({1.f, minSteps, attackSteps});
+    inc = (peak - value) / steps;
+    attacking = true;
   }
 
   void choke(double sr) noexcept
@@ -733,8 +755,8 @@ struct AttackDecay
   {
     if(attacking)
     {
-      value += target * attackInc;
-      if(value >= target)
+      value += inc;
+      if(inc >= 0.f ? value >= target : value <= target)
       {
         value = target;
         attacking = false;
@@ -1300,7 +1322,8 @@ struct DrumChannel
     }
 
     st.ampEnv.set(amp_attack.value, amp_decay.value, sr);
-    st.ampEnv.trigger(ampPeak);
+    // 1 ms
+    st.ampEnv.retrigger(ampPeak, 0.001f * float(sr));
 
     st.pitchEnv.set(0.f, pitch_decay.value, sr);
     st.pitchEnv.trigger(1.f);

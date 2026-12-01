@@ -151,3 +151,34 @@ TEST_CASE("Kaboom chokes the group of every channel a key plays", "[synthimi][ka
     CHECK(rig->run(0.05) < 1e-5);
   }
 }
+
+// A drum struck again while it rings: its amplitude envelope, which scales
+// what still rings of the previous strike, goes to the new peak in a ramp
+// of 1 ms, not in one sample.
+TEST_CASE("Kaboom's amplitude envelope has no step on a strike while it rings",
+          "[synthimi][kaboom]")
+{
+  for(int second : {10, 127})
+  {
+    const int first = second == 10 ? 127 : 10;
+    INFO("velocity " << first << " then " << second);
+    auto rig = std::make_unique<Rig>();
+    auto& d = rig->kaboom.inputs.s1;
+    auto& env = rig->kaboom.states[0].ampEnv;
+    d.amp_decay.value = 2.f;
+    rig->hit(d.midi_key.value, 0, first);
+    rig->run(0.2);
+    const float before = env.value;
+    rig->hit(d.midi_key.value, 0, second);
+    float prev = before, step = 0.f;
+    for(int i = 0; i < 256; i++)
+    {
+      rig->tick(1);
+      step = std::max(step, std::abs(env.value - prev));
+      prev = env.value;
+    }
+    INFO("from " << before << " to " << prev);
+    CHECK(std::abs(prev - before) > 0.3f);
+    CHECK(step < std::abs(prev - before) / 40.f);
+  }
+}
