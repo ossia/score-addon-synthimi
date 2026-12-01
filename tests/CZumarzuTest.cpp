@@ -1788,3 +1788,32 @@ TEST_CASE("The allocation counter sees every kind of allocation", "[czumarzu][ro
   std::free(f);
 #endif
 }
+
+TEST_CASE("All notes off on one channel keeps the mono keys of the others",
+          "[czumarzu][voices]")
+{
+  Params p;
+  p.play = PlayMode::Mono;
+  p.sanitize();
+  Rig rig;
+  rig.on(60, 100, p, 0);
+  rig.on(64, 100, p, 1);
+  rig.run(0.05, p);
+  REQUIRE(rig.s->voices[0].note == 64);
+  // Channel 2 has nothing held: nothing changes
+  rig.send(0xB2, 123, 0, p);
+  rig.send(0xB2, 120, 0, p);
+  rig.off(64, p, 1);
+  // Back to the key still held on channel 0
+  CHECK(rig.s->voices[0].state == Synth::Voice::Active);
+  CHECK(rig.s->voices[0].note == 60);
+  CHECK(rig.s->voices[0].channel == 0);
+  CHECK(rig.s->voices[0].held);
+  // And all notes off on channel 0 takes it away
+  rig.on(64, 100, p, 1);
+  rig.send(0xB0, 123, 0, p);
+  rig.off(64, p, 1);
+  CHECK_FALSE(rig.s->voices[0].held);
+  rig.run(10., p);
+  CHECK(rig.s->activeVoices() == 0);
+}
