@@ -882,6 +882,16 @@ private:
       startVoice(0, note, ch, vel, p, true);
       return;
     }
+    if(v.state == Voice::Stealing)
+    {
+      // Still fading out of a note Poly took it from: the line starts once
+      // it is silent, as the note it was taken for would have
+      v.pendingNote = note;
+      v.pendingChannel = ch;
+      v.pendingVelocity = vel;
+      v.pendingSustained = false;
+      return;
+    }
     if(p.play == PlayMode::Legato && wasHeld && v.state == Voice::Active)
     {
       v.note = note;

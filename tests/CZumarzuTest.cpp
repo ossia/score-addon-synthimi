@@ -1817,3 +1817,53 @@ TEST_CASE("All notes off on one channel keeps the mono keys of the others",
   rig.run(10., p);
   CHECK(rig.s->activeVoices() == 0);
 }
+
+TEST_CASE("A Mono note on a voice still fading from a Poly steal waits for its fade",
+          "[czumarzu][voices]")
+{
+  Params p;
+  p.voices = 1;
+  p.sanitize();
+  Rig rig;
+  const auto& v = rig.s->voices[0];
+  rig.on(60, 100, p);
+  rig.run(0.05, p);
+  // One voice: 62 waits for 60 to fade out
+  rig.on(62, 100, p);
+  REQUIRE(v.state == Synth::Voice::Stealing);
+  REQUIRE(v.pendingNote == 62);
+  rig.run(32. / rig.fs, p);
+  const float fade = v.fade;
+  REQUIRE(fade > 0.f);
+  REQUIRE(fade < 1.f);
+  // Into Mono, a key: the stolen note goes on fading out, the Mono note
+  // starts once it is silent. 62, a key held in Poly, is let go as every
+  // voice left from Poly is at the first Mono note: never started, it is
+  // not heard.
+  p.play = PlayMode::Mono;
+  rig.on(64, 100, p);
+  CHECK(v.state == Synth::Voice::Stealing);
+  CHECK(v.fade <= fade);
+  CHECK(v.pendingNote == 64);
+  float rise = 0.f, last = v.fade;
+  for(int i = 0; i < 16 && v.state == Synth::Voice::Stealing; i++)
+  {
+    rig.run(1. / rig.fs, p);
+    if(v.state == Synth::Voice::Stealing)
+    {
+      rise = std::max(rise, v.fade - last);
+      last = v.fade;
+    }
+  }
+  CHECK(rise == 0.f);
+  rig.run(0.01, p);
+  CHECK(v.state == Synth::Voice::Active);
+  CHECK(v.note == 64);
+  CHECK(v.held);
+  CHECK(rig.s->activeVoices() == 1);
+  rig.off(64, p);
+  rig.off(62, p);
+  rig.off(60, p);
+  rig.run(10., p);
+  CHECK(rig.s->activeVoices() == 0);
+}
