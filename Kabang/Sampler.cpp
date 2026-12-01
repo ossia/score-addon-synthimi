@@ -80,7 +80,7 @@ void sampler::process_frame(voice& v, double& out_l, double& out_r)
 {
   // 1. Feed frames to rubberband until we can get one out
   float* samples = (float*)alloca(sizeof(float) * sf.channels);
-  float** in_arr = (float**)alloca(sizeof(float) * sf.channels);
+  float** in_arr = (float**)alloca(sizeof(float*) * sf.channels);
   for(int i = 0; i < sf.channels; i++)
     in_arr[i] = &samples[i];
 

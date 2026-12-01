@@ -104,6 +104,31 @@ double peak(const std::vector<double>& x, std::size_t from = 0)
 }
 }
 
+TEST_CASE("Kabang plays a sample of more than two channels", "[synthimi][kabang]")
+{
+  Sample stereo(2, rate / 2);
+  for(int channels : {3, 4, 8})
+  {
+    INFO(channels << " channels");
+    Sample many(channels, rate / 2);
+    Rig<kbng::Kabang> a, b;
+    a.synth->inputs.s1.sample.soundfile = stereo.view();
+    b.synth->inputs.s1.sample.soundfile = many.view();
+    for(auto* rig : {&a, &b})
+    {
+      rig->synth->inputs.s1.pitch.value = 1.5f;
+      rig->synth->inputs.s1.amp_env_enable.value = false;
+      rig->note(0x90, 38, 100);
+      rig->render(rate / 4);
+    }
+    for(auto* x : {&b.l, &b.r})
+      for(double v : *x)
+        REQUIRE(std::isfinite(v));
+    CHECK(peak(b.l) > 0.05);
+    CHECK(peak(b.r) > 0.05);
+  }
+}
+
 TEST_CASE("Minibang plays the notes in tune with the sample's root", "[synthimi][minibang]")
 {
   Sample mono(1, rate / 4);
