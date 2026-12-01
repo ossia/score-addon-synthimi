@@ -810,7 +810,7 @@ private:
             releaseVoice(v, p);
           }
         }
-        monoStack.clear();
+        monoStack.removeChannel(ch);
         break;
       case 121: // reset all controllers: what the playing moved, not the patch
         cs.bend = 0.f;
@@ -873,6 +873,12 @@ private:
           size--;
           return;
         }
+    }
+    void removeChannel(int c) noexcept
+    {
+      size = int(std::remove_if(notes.begin(), notes.begin() + size,
+                                [c](const auto& e) { return e.second == c; })
+                 - notes.begin());
     }
   } monoStack;
 
