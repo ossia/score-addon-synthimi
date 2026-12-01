@@ -461,4 +461,27 @@ if(SCORE_TESTING AND COMMAND score_add_test)
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures"
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish")
+
+  # Kabang through score's execution: the stretchers of a sample loaded with
+  # the document or while it plays. Same compiler requirement as the object.
+  if(NOT EMSCRIPTEN AND NOT (CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
+                             AND (CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16
+                                  OR NOT CXX_VERSION_FLAG STREQUAL "cxx_std_26")))
+    score_add_test(score_addon_synthimi_kabang_exec_test
+      SOURCES tests/KabangExecTest.cpp
+      APP
+      PLUGINS score_plugin_avnd score_plugin_dataflow score_plugin_engine score_plugin_scenario score_lib_process)
+    add_dependencies(score_addon_synthimi_kabang_exec_test score_addon_synthimi)
+    target_include_directories(score_addon_synthimi_kabang_exec_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}"
+      "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures"
+      "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish")
+    target_link_libraries(score_addon_synthimi_kabang_exec_test PRIVATE gamma dspfilters)
+    if(TARGET rubberband)
+      target_link_libraries(score_addon_synthimi_kabang_exec_test PRIVATE rubberband)
+    else()
+      target_include_directories(score_addon_synthimi_kabang_exec_test PRIVATE
+        "${OSSIA_3RDPARTY_FOLDER}/rubberband/rubberband")
+    endif()
+  endif()
 endif()
