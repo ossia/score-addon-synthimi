@@ -326,20 +326,32 @@ struct SympBank
           kept[std::size_t(i)] = served[std::size_t(j)] = true;
         }
 
+    // A string not in use yet, then one already fading out, then the
+    // quietest. Measured once: a loudness reads a whole period of the
+    // string, and a string taken below is kept, so none changes in between
+    std::array<double, kMaxSymp> level{};
+    bool measured = false;
     for(int j = 0; j < w; j++)
     {
       if(served[std::size_t(j)])
         continue;
+      if(!measured)
+      {
+        measured = true;
+        for(int i = 0; i < kMaxSymp; i++)
+          if(!kept[std::size_t(i)])
+          {
+            const auto& s = strings[std::size_t(i)];
+            level[std::size_t(i)] = i >= count ? -2. : s.retune ? -1. : loudness(s);
+          }
+      }
       int victim = -1;
       double quietest = 0.;
       for(int i = 0; i < kMaxSymp; i++)
       {
         if(kept[std::size_t(i)])
           continue;
-        const auto& s = strings[std::size_t(i)];
-        // A string not in use yet, then one already fading out, then the
-        // quietest
-        const double e = i >= count ? -2. : s.retune ? -1. : loudness(s);
+        const double e = level[std::size_t(i)];
         if(victim < 0 || e < quietest)
         {
           victim = i;
