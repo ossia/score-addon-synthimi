@@ -187,7 +187,7 @@ struct Voices
   // Can we have +1 voice per note ? hmm
   // yes: as soon as we have a > 0 release time
 
-  boost::container::static_vector<Voice, 1024> active;
+  boost::container::static_vector<Voice, max_voices> active;
 };
 class Synthimi
 {

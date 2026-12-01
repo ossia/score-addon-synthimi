@@ -294,3 +294,11 @@ TEST_CASE("Synthimi's reset all controllers lets the pedal go", "[synthimi]")
   rig->cc(121, 0);
   CHECK(rig->run(3.) < 1e-4);
 }
+
+TEST_CASE("Synthimi's voice storage is the size of its polyphony", "[synthimi]")
+{
+  INFO("sizeof(Voice) " << sizeof(Synthimi::Voice) << ", sizeof(Synthimi) "
+                        << sizeof(Synthimi::Synthimi));
+  CHECK(sizeof(Synthimi::Voices) <= (Synthimi::max_voices + 1) * sizeof(Synthimi::Voice));
+  CHECK(sizeof(Synthimi::Synthimi) < (Synthimi::max_voices + 8) * sizeof(Synthimi::Voice));
+}
