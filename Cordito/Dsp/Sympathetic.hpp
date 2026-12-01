@@ -29,7 +29,7 @@ struct SympString
   //! What is heard of the string: it fades out before it is retuned while
   //! it rings, as changing its length under the sound would click
   double gain = 1.;
-  double next = -1.; //!< The pitch it takes once faded out
+  double next = -1.; //!< The pitch it takes once faded out; none: it stops
   bool retune = false;
   //! The delay read now, which is d unless the bank is bent, and the one it
   //! reaches in `glide` samples, `step` at a time
@@ -83,6 +83,11 @@ struct SympBank
   //! following the number of strings in use would move the level of those
   //! that ring at every note
   int norm = 0;
+  //! What the strings are heard at for `norm`, 1 / sqrt(norm), as it glides
+  //! over kRetuneFade from the tuning before when strings ring: a step of
+  //! it would be one in their level
+  double normGain = 0., normTarget = 0., normStep = 0.;
+  bool normGliding = false;
   //! How far the pitch bend moves every string, in semitones: where it is,
   //! on its way to where the wheel is. A wheel sends steps; smoothed over a
   //! few milliseconds they are a slide, not a staircase.
@@ -99,6 +104,30 @@ struct SympBank
       s.dc.x1 = s.dc.y1 = 0.;
     }
     inLp = 0.;
+    // Nothing rings: the level the strings are heard at can step
+    normGliding = false;
+  }
+
+  //! The size of the tuning the output is normalized for
+  void setNorm(int n, bool ringing) noexcept
+  {
+    const double heard
+        = normGliding || norm <= 0 ? normGain : 1. / std::sqrt(double(norm));
+    norm = n;
+    normGliding = false;
+    if(n <= 0)
+    {
+      // The strings still fading out keep the level they had
+      normGain = heard;
+      return;
+    }
+    const double target = 1. / std::sqrt(double(n));
+    if(!ringing || heard <= 0. || heard == target)
+      return;
+    normGain = heard;
+    normTarget = target;
+    normStep = (target - heard) * fadeStep;
+    normGliding = true;
   }
 
   void keyOn(int note, int channel) noexcept
@@ -439,7 +468,7 @@ struct SympBank
     }
     tuning = t;
     std::array<double, kMaxSymp> iv{};
-    norm = intervals(base, iv);
+    setNorm(intervals(base, iv), count > 0);
     if((entered || keysDirty) && keyCount > 0)
       allocate(base);
     keysDirty = false;
@@ -466,7 +495,12 @@ struct SympBank
     }
     tuning = t;
     root = r;
-    decay = dec;
+    if(dec != decay)
+    {
+      decay = dec;
+      for(int i = 0; i < count; i++)
+        redecay(strings[std::size_t(i)]);
+    }
     followDirty = false;
 
     std::array<double, kMaxSymp> notes{};
@@ -484,22 +518,59 @@ struct SympBank
         notes[std::size_t(i)] += r;
     }
 
-    count = 0;
+    // The notes in order, from the first string. A string heard is never
+    // retuned or dropped at once: it fades out first, as in the (follow)
+    // tunings, and one already on its note rings on.
+    const int before = count;
+    int placed = 0;
     for(int i = 0; i < n; i++)
     {
-      const double f = 440. * std::exp2((notes[std::size_t(i)] - 69.) / 12.);
-      if(f < kMinF0 || f > fs / 10.)
+      const double note = notes[std::size_t(i)];
+      if(!playable(note))
         continue;
-      auto& s = strings[std::size_t(count)];
-      const bool same = s.note == notes[std::size_t(i)];
-      tune(s, notes[std::size_t(i)]);
-      s.gain = 1.;
-      s.retune = false;
-      if(!same)
+      auto& s = strings[std::size_t(placed)];
+      if(placed < before && s.note == note)
+        s.retune = false;
+      else if(placed < before && (s.retune || loudness(s) >= kSilent))
+      {
+        s.next = note;
+        s.retune = true;
+      }
+      else
+      {
         s.line.clear();
-      count++;
+        tune(s, note);
+        s.gain = 1.;
+        s.retune = false;
+      }
+      placed++;
     }
-    norm = count;
+    // Those the tuning has no note for stop, once faded out
+    count = placed;
+    for(int i = placed; i < before; i++)
+    {
+      auto& s = strings[std::size_t(i)];
+      if(s.note >= 0 && (s.retune || loudness(s) >= kSilent))
+      {
+        s.next = -1.;
+        s.retune = true;
+        count = i + 1;
+      }
+      else
+        stop(s);
+    }
+    setNorm(placed, before > 0);
+  }
+
+  //! A string out of use, silent
+  static void stop(SympString& s) noexcept
+  {
+    s.line.clear();
+    s.loss.y = 0.;
+    s.dc.x1 = s.dc.y1 = 0.;
+    s.note = s.next = -1.;
+    s.retune = false;
+    s.gain = 1.;
   }
 
   //! What is heard of a string that fades out to be retuned, or back in
@@ -510,10 +581,15 @@ struct SympBank
       s.gain -= fadeStep;
       if(s.gain <= 0.)
       {
-        s.line.clear();
-        tune(s, s.next);
-        s.gain = 1.;
-        s.retune = false;
+        if(s.next < 0.)
+          stop(s);
+        else
+        {
+          s.line.clear();
+          tune(s, s.next);
+          s.gain = 1.;
+          s.retune = false;
+        }
         return 0.;
       }
     }
@@ -533,6 +609,9 @@ struct SympBank
     for(int i = 0; i < count; i++)
     {
       auto& s = strings[std::size_t(i)];
+      // Stopped, before strings after it that still fade out
+      if(s.note < 0.) [[unlikely]]
+        continue;
       const auto& ln = s.line;
       const double x = s.h[0] * ln.at(s.m - 1) + s.h[1] * ln.at(s.m) + s.h[2] * ln.at(s.m + 1)
                        + s.h[3] * ln.at(s.m + 2);
@@ -551,7 +630,24 @@ struct SympBank
       l += (1. - side) * y;
       r += side * y;
     }
-    const double g = level / std::sqrt(double(norm));
+    // The strings that stopped at the end leave the bank
+    while(count > 0 && strings[std::size_t(count - 1)].note < 0.)
+      count--;
+    double g;
+    if(normGliding) [[unlikely]]
+    {
+      normGain += normStep;
+      if(normStep > 0. ? normGain >= normTarget : normGain <= normTarget)
+      {
+        normGain = normTarget;
+        normGliding = false;
+      }
+      g = level * normGain;
+    }
+    else if(norm > 0)
+      g = level / std::sqrt(double(norm));
+    else
+      g = level * normGain;
     l *= g;
     r *= g;
   }

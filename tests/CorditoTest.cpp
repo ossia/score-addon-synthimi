@@ -2479,3 +2479,104 @@ TEST_CASE("Cordito: Symp. Decay moves under ringing strings without a click",
       CHECK(bank.strings[std::size_t(i)].cur == bank.strings[std::size_t(i)].d);
   }
 }
+
+TEST_CASE("Cordito: from (follow) to a tuning on a root, ringing strings fade",
+          "[synthimi][cordito]")
+{
+  for(SympTuning to : {SympTuning::Octaves, SympTuning::Chromatic, SympTuning::Follow,
+                       SympTuning::Off})
+  {
+    INFO("to " << int(to));
+    Params p = following(SympTuning::MajorFollow);
+    p.sympRoot = 38;
+    Rig rig;
+    const auto& bank = rig.s->sympathetic();
+    // Every string ringing, then a key that retunes some: they fade out
+    rig.on(48, 110, p);
+    rig.run(0.5, p);
+    rig.on(55, 110, p);
+    rig.run(0.5, p);
+    rig.off(48, p);
+    rig.off(55, p);
+    rig.on(50, 110, p);
+    rig.run(0.01, p);
+    REQUIRE(bank.count == kMaxSymp);
+    bool fading = false;
+    for(int j = 0; j < bank.count; j++)
+      fading = fading || (bank.strings[std::size_t(j)].retune && bank.strings[std::size_t(j)].gain < 0.9);
+    REQUIRE(fading);
+    const double calm = roughness(rig, p, 0.05, [](int) {});
+
+    // No string heard changes its note, leaves, or jumps in level: it
+    // fades out first, over the 30 ms of a retuning
+    std::array<double, kMaxSymp> note{}, gain{};
+    std::array<bool, kMaxSymp> heard{};
+    int count = 0, jumps = 0;
+    const double step = 2. * bank.fadeStep;
+    p.sympTuning = to;
+    const double rough = roughness(rig, p, 0.1, [&](int i) {
+      if(i > 0)
+        for(int j = 0; j < kMaxSymp; j++)
+        {
+          if(!heard[std::size_t(j)])
+            continue;
+          const auto& s = bank.strings[std::size_t(j)];
+          if(j >= bank.count || s.note != note[std::size_t(j)]
+             || std::abs(s.gain - gain[std::size_t(j)]) > step)
+            jumps++;
+        }
+      count = bank.count;
+      for(int j = 0; j < kMaxSymp; j++)
+      {
+        const auto& s = bank.strings[std::size_t(j)];
+        note[std::size_t(j)] = s.note;
+        gain[std::size_t(j)] = s.gain;
+        heard[std::size_t(j)]
+            = j < count && s.gain > step && SympBank::loudness(s) > SympBank::kSilent;
+      }
+    });
+    INFO("calm " << calm << " switching " << rough);
+    CHECK(jumps == 0);
+    CHECK(rough < 3. * calm);
+    // Then it is that tuning, whole
+    rig.run(0.1, p);
+    const auto t = tuned(rig);
+    if(to == SympTuning::Octaves)
+      CHECK(t == std::vector<double>{38, 50, 62, 74});
+    if(to == SympTuning::Off)
+      CHECK(t.empty());
+    for(int j = 0; j < bank.count; j++)
+    {
+      CHECK(bank.strings[std::size_t(j)].gain == 1.);
+      CHECK(!bank.strings[std::size_t(j)].retune);
+    }
+  }
+}
+
+TEST_CASE("Cordito: a string a tuning stops is not driven while the others fade",
+          "[synthimi][cordito]")
+{
+  std::vector<float> lines(std::size_t(kMaxSymp * 4096));
+  SympBank bank;
+  for(int i = 0; i < kMaxSymp; i++)
+    bank.strings[std::size_t(i)].line.attach(lines.data() + std::size_t(i * 4096), 4096);
+  bank.configure(SympTuning::Chromatic, 48, 8., 48000.);
+  REQUIRE(bank.count == kMaxSymp);
+  // Every string ringing but the sixth
+  Rng rng;
+  for(int i = 0; i < kMaxSymp; i++)
+    for(int k = 0; k < 4096; k++)
+      bank.strings[std::size_t(i)].line.write(i == 5 ? 0. : 0.1 * rng.bipolar());
+  // Octaves has four strings: the others fade out, the sixth stops at once
+  bank.configure(SympTuning::Octaves, 48, 8., 48000.);
+  const auto& s = bank.strings[5];
+  CHECK(s.note < 0.);
+  CHECK(bank.count == kMaxSymp);
+  double l = 0., r = 0.;
+  for(int i = 0; i < 100; i++)
+    bank.tick(1., 1., l, r);
+  CHECK(SympBank::loudness(s) == 0.);
+  for(int i = 0; i < 0.1 * 48000; i++)
+    bank.tick(0., 1., l, r);
+  CHECK(bank.count == 4);
+}
