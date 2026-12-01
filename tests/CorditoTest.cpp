@@ -7,9 +7,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <new>
@@ -2281,4 +2284,78 @@ TEST_CASE("Cordito: any port value, any MIDI: finite, bounded, no allocation", "
   CHECK(finite);
   CHECK(bounded);
   CHECK(g_allocs == 0);
+}
+
+TEST_CASE("Cordito: what (follow) costs to give out its strings", "[synthimi][cordito][.bench]")
+{
+  // The worst case: every string in use and ringing, low, at a high rate,
+  // and eight keys that want none of their notes
+  for(double rate : {48000., 192000.})
+  {
+    const int size = rate > 100000. ? 16384 : 4096;
+    std::vector<float> lines(std::size_t(kMaxSymp * size));
+    SympBank bank;
+    bank.rate = rate;
+    bank.decay = 8.;
+    Rng rng;
+    for(int i = 0; i < kMaxSymp; i++)
+    {
+      auto& s = bank.strings[std::size_t(i)];
+      s.line.attach(lines.data() + std::size_t(i * size), size);
+      bank.tune(s, 16. + i);
+      for(int k = 0; k < size; k++)
+        s.line.write(rng.bipolar());
+    }
+    bank.count = kMaxSymp;
+    for(int k = 0; k < 8; k++)
+      bank.keyOn(60 + k, 0);
+    const int runs = 200;
+    double sink = 0.;
+    const auto t0 = std::chrono::steady_clock::now();
+    for(int r = 0; r < runs; r++)
+    {
+      SympBank b = bank;
+      b.allocate(SympTuning::Major);
+      for(const auto& s : b.strings)
+        sink += s.retune ? s.next : 0.;
+    }
+    const double took
+        = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / runs;
+    std::printf(
+        "allocate() at %g Hz, 12 strings ringing, 8 keys: %.1f us, %.2f %% of a 64-sample "
+        "block (%g)\n",
+        rate, 1e6 * took, 100. * took / (64. / rate), sink);
+  }
+
+  // What the bank renders, through every (follow) tuning under a storm of
+  // notes, as one hash: what a change to allocate() must leave as it is
+  std::uint64_t h = 1469598103934665603ull;
+  for(SympTuning t : kFollowing)
+  {
+    Params p = following(t);
+    p.stringLevel = 1.;
+    Rig rig;
+    Rng rng;
+    std::vector<double> l(64), r(64);
+    for(int block = 0; block < 2000; block++)
+    {
+      if(rng.next() % 3 == 0)
+      {
+        const auto note = (unsigned char)(24 + rng.next() % 72);
+        if(rng.next() % 2)
+          rig.on(note, 100, p);
+        else
+          rig.off(note, p);
+      }
+      rig.s->render(p, l.data(), r.data(), 64);
+      for(int i = 0; i < 64; i++)
+        for(double x : {l[std::size_t(i)], r[std::size_t(i)]})
+        {
+          std::uint64_t bits;
+          std::memcpy(&bits, &x, sizeof bits);
+          h = (h ^ bits) * 1099511628211ull;
+        }
+    }
+  }
+  std::printf("(follow) storm hash: %016llx\n", (unsigned long long)h);
 }
