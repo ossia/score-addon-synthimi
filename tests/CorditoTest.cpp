@@ -1539,6 +1539,39 @@ TEST_CASE("Cordito: every engine plays in tune at its default controls, at every
       }
 }
 
+TEST_CASE("Cordito: a bowed note is about as loud as a plucked one at the same velocity",
+          "[synthimi][cordito]")
+{
+  // By its loudest 400 ms, as a momentary loudness meter reads it. The waveguide's
+  // plucks lie within 1.5 dB of each other there and the E-Bow within 2 dB of
+  // them; the bow was 4.5 to 6 dB above them, and sustains.
+  const auto loudest = [](Engine e, Exciter x, int note) {
+    Params p;
+    p.engine = e;
+    p.exciter = x;
+    p.sanitize();
+    Rig rig;
+    rig.on(note, 100, p);
+    const auto l = rig.run(1.5, p);
+    double m = 0.;
+    for(double t = 0.; t + 0.4 <= 1.5; t += 0.1)
+      m = std::max(m, rms(l, rig.fs, t, t + 0.4));
+    return 20. * std::log10(m);
+  };
+  for(int note : {48, 60, 72})
+  {
+    const double pick = loudest(Engine::Pluck, Exciter::Pick, note);
+    for(auto [e, x] : {std::pair{Engine::Bow, Exciter::Bow}, std::pair{Engine::Friction, Exciter::Bow},
+                       std::pair{Engine::Bow, Exciter::EBow}})
+    {
+      const double bow = loudest(e, x, note);
+      INFO("note " << note << " engine " << int(e) << " exciter " << int(x) << ": " << bow
+                   << " dB against a pick's " << pick << " dB");
+      CHECK(std::abs(bow - pick) < 2.5);
+    }
+  }
+}
+
 TEST_CASE("Cordito: the exciters sound alike at every sample rate", "[synthimi][cordito]")
 {
   // Their noise was lowpassed by a coefficient per sample: more of it went
@@ -3861,9 +3894,12 @@ TEST_CASE("Cordito: the play modes of old documents sound as they did", "[synthi
     const auto x = oldPhrase(cases[c]);
     REQUIRE(x.size() == 112800);
     REQUIRE(before[c].size() == (x.size() + 1008) / 1009);
+    // The bowed case was taken with the bowed string's gain at 0.7, where it
+    // is 0.4 now: what comes after it is linear at these levels
+    const double scale = cases[c].engine == Engine::Bow ? 0.4 / 0.7 : 1.;
     double worst = 0.;
     for(std::size_t i = 0; i < before[c].size(); i++)
-      worst = std::max(worst, std::abs(x[i * 1009] - before[c][i]));
+      worst = std::max(worst, std::abs(x[i * 1009] - scale * before[c][i]));
     INFO("largest difference " << worst);
     CHECK(worst < 1e-9);
   }
