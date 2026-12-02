@@ -490,30 +490,32 @@ public:
         } coupling_detune;
       } resonance;
 
+      // A row per stage of a note: which voices play it, how it joins the
+      // notes before it, how the MIDI shapes it, how it ends. As Deuterium's
+      // Voices tab, the choices on the left and their amounts on the right.
+      // Aligned: each column as wide as its own widest control, as Glide type
+      // is far wider than a knob. Each control greyed out in the modes it
+      // does not apply to is a cell of its own.
       struct
       {
         halp_meta(name, "Play")
         halp_meta(layout, halp::layouts::grid)
         halp_meta(columns, 5)
-        halp::item<&ins::play_mode, halp::label_as("Mode")> mode;
-        halp::item<&ins::pressure> pressure;
-        halp::item<&ins::bend_range, halp::label_as("Bend")> bend;
-        halp::item<&ins::voices> voices;
-        struct
-        {
-          halp_meta(layout, halp::layouts::container)
-          static constexpr auto condition() { return lined{}; }
-          halp::item<&ins::line_per_channel, halp::label_as("Line per channel")> line;
-        } line;
+        halp_meta(alignment, halp::alignments::center)
+        // Aligned cells are only as tall as their controls: the lines apart
+        halp_meta(spacing, 8)
 
-        // How the notes connect: each control a cell of its own, greyed out
-        // in the modes it does not apply to
+        halp::item<&ins::play_mode, halp::label_as("Mode")> mode;
         struct
         {
           halp_meta(layout, halp::layouts::container)
-          static constexpr auto condition() { return gliding{}; }
-          halp::item<&ins::glide, small_knob> glide;
-        } glide;
+          static constexpr auto condition() { return prioritised{}; }
+          halp::item<&ins::note_priority, halp::label_as("Note priority")> priority;
+        } priority;
+        halp::item<&ins::voices> voices;
+        halp::spacing voices_end0{};
+        halp::spacing voices_end1{};
+
         struct
         {
           halp_meta(layout, halp::layouts::container)
@@ -523,9 +525,18 @@ public:
         struct
         {
           halp_meta(layout, halp::layouts::container)
-          static constexpr auto condition() { return prioritised{}; }
-          halp::item<&ins::note_priority, halp::label_as("Note priority")> priority;
-        } priority;
+          static constexpr auto condition()
+          {
+            return halp::enabled_when<&ins::play_mode, PlayMode::PolyGlide>{};
+          }
+          halp::item<&ins::glide_from, halp::label_as("Glide from")> from;
+        } from;
+        struct
+        {
+          halp_meta(layout, halp::layouts::container)
+          static constexpr auto condition() { return gliding{}; }
+          halp::item<&ins::glide, small_knob> glide;
+        } glide;
         struct
         {
           halp_meta(layout, halp::layouts::container)
@@ -539,15 +550,22 @@ public:
           halp::item<&ins::chord_window, small_knob_as("Chord window")> window;
         } window;
 
+        // MPE: a line per channel is what gives each note its own bend and
+        // pressure
+        halp::item<&ins::pressure> pressure;
+        halp::item<&ins::bend_range, halp::label_as("Bend")> bend;
+        // Lowered by the height of a label, as the toggle carries its own:
+        // level with the combo box and spin box beside it
         struct
         {
-          halp_meta(layout, halp::layouts::container)
-          static constexpr auto condition()
-          {
-            return halp::enabled_when<&ins::play_mode, PlayMode::PolyGlide>{};
-          }
-          halp::item<&ins::glide_from, halp::label_as("Glide from")> from;
-        } from;
+          halp_meta(layout, halp::layouts::vbox)
+          static constexpr auto condition() { return lined{}; }
+          halp::spacing label{.width = 1, .height = 9};
+          halp::item<&ins::line_per_channel, halp::label_as("Line per channel")> line;
+        } line;
+        halp::spacing midi_end0{};
+        halp::spacing midi_end1{};
+
         halp::item<&ins::release, small_knob> release;
         halp::item<&ins::mute, small_knob> mute;
         // Not "Noise": the exciter has one
