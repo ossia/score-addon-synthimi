@@ -512,8 +512,8 @@ private:
       return struck[std::size_t(x)] * fs / 48000.;
     }
     if(x == Exciter::Bow && e == Engine::Friction)
-      return 0.9;
-    constexpr std::array<double, kExciterCount> waveguide{0.88, 0.91, 0.87, 0.87, 1.35, 3., 5.8};
+      return 0.51;
+    constexpr std::array<double, kExciterCount> waveguide{0.88, 0.91, 0.87, 0.87, 1.35, 1.71, 5.8};
     return waveguide[std::size_t(x)];
   }
   //! The rosin at Noise 1: as loud as the string it bows at the default
@@ -2058,7 +2058,11 @@ private:
       }
     }
     v.firstUpdate = false;
-    v.gain = bowed(v.engine) ? 0.7 : 0.9;
+    // A bowed note as loud as a plucked one at its loudest, at the default
+    // controls and the same velocity: it sustains where a pluck decays, and
+    // at 0.7 it was 5 dB above it. The E-Bow holds its string at a level of
+    // its own, already there.
+    v.gain = !bowed(v.engine) ? 0.9 : v.exciter == Exciter::Bow ? 0.4 : 0.7;
   }
 
   void controlModal(Voice& v, const Params& p, double f0, const Tone& t) noexcept
