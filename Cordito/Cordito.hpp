@@ -22,6 +22,7 @@ static_assert(avnd::enum_names<Exciter>().size() == kExciterCount);
 static_assert(avnd::enum_names<SympTuning>().size() == kSympTuningCount);
 static_assert(avnd::enum_names<Body>().size() == kBodyCount);
 static_assert(avnd::enum_names<PlayMode>().size() == kPlayModeCount);
+static_assert(avnd::enum_names<GlideType>().size() == kGlideTypeCount);
 static_assert(avnd::enum_names<Pressure>().size() == kPressureCount);
 static_assert(avnd::enum_names<LfoTarget>().size() == kLfoTargetCount);
 static_assert(avnd::enum_names<LfoShape>().size() == kLfoShapeCount);
@@ -141,6 +142,21 @@ public:
     halp::knob_f32<"String Level", halp::range{0., 1., 1.}> string_level;
     halp::knob_f32<"Exciter Level", halp::range{0., 1., 0.}> exciter_level;
     halp::toggle<"Symp. Bend"> symp_bend;
+
+    // The play modes, as Deuterium's
+    struct glide_type_t : halp::combobox_t<"Glide Type", GlideType>
+    {
+      struct range
+      {
+        std::string_view values[kGlideTypeCount]{
+            "Constant rate (octave)", "Constant rate (tone)", "Constant time",
+            "Exponential"};
+        // What Glide was before it had a type
+        GlideType init{GlideType::Exponential};
+      };
+      // Not only through the host: the processor on its own starts there too
+      glide_type_t() noexcept { value = range{}.init; }
+    } glide_type;
   } inputs;
 
   struct
@@ -198,6 +214,7 @@ public:
     p.stringLevel = in.string_level.value;
     p.exciterLevel = in.exciter_level.value;
     p.sympBend = in.symp_bend.value;
+    p.glideType = in.glide_type.value;
     const auto lfo = [](const auto& target, const auto& shape, const auto& period,
                         const auto& depth, const auto& delay) {
       return LfoParams{target.value, shape.value, period.value, depth.value, delay.value};
@@ -454,6 +471,15 @@ public:
         // Not "Noise": the exciter has one
         halp::item<&ins::damper_noise, small_knob_as("Thump")> damper_noise;
         halp::item<&ins::spread, small_knob> spread;
+        struct
+        {
+          halp_meta(layout, halp::layouts::container)
+          static constexpr auto condition()
+          {
+            return halp::enabled_when<&ins::play_mode, PlayMode::Mono, PlayMode::Legato>{};
+          }
+          halp::item<&ins::glide_type, halp::label_as("Glide type")> type;
+        } glide_type;
       } play;
 
       // One row per LFO: what it moves, then how; the rest is greyed out
@@ -502,6 +528,6 @@ public:
 //! The controls a preset stores: every one, so that loading it leaves
 //! nothing of the previous preset behind (score sets only the controls a
 //! preset holds)
-inline constexpr int kPresetPorts = 62;
+inline constexpr int kPresetPorts = 63;
 static_assert(avnd::parameter_input_introspection<Cordito>::size == kPresetPorts);
 }

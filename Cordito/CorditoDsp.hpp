@@ -98,6 +98,8 @@ struct Voice
 
   double pitch = 60.;  // semitones, after glide
   double target = 60.; // semitones
+  //! The interval the glide set out to cover, for Constant time
+  double glideSpan = 0.;
   double position = 0.13;
   // The excitation's split between the polarisations: cos and sin of its
   // angle, set once per note rather than computed at every sample
@@ -662,7 +664,7 @@ private:
     {
       v.note = note;
       v.channel = ch;
-      v.target = note;
+      retarget(v, note);
       v.held = true;
       v.sustained = false;
       v.damp = 0.;
@@ -679,6 +681,13 @@ private:
     {
       v.queue(note, ch, vel, ++stampCounter);
     }
+  }
+
+  //! Moves the target of a voice, which glides there
+  static void retarget(Voice& v, int note) noexcept
+  {
+    v.target = note;
+    v.glideSpan = std::abs(v.target - v.pitch);
   }
 
   //! Whether a sounding voice is the string the current settings would start
@@ -749,7 +758,7 @@ private:
     const int k = monoStack.back();
     v.note = k % 128;
     v.channel = k / 128;
-    v.target = v.note;
+    retarget(v, v.note);
     if(p.playMode == PlayMode::Mono)
       excite(v, v.velocity, p, false);
   }
@@ -1214,19 +1223,34 @@ private:
     v.modulated = moving;
   }
 
-  void controlVoice(Voice& v, const Params& p) noexcept
+  //! The pitch of a voice towards its note, by one control period, in Mono
+  //! and Legato. The delay lines follow it sample by sample.
+  void glideStep(Voice& v, const Params& p) const noexcept
   {
-    modulate(v, p);
-    // Glide, only in Mono and Legato
-    if(p.playMode != PlayMode::Poly && p.glide > 0.)
+    if(p.playMode == PlayMode::Poly || p.glide <= 0.)
+    {
+      v.pitch = v.target;
+      return;
+    }
+    if(p.glideType == GlideType::Exponential)
     {
       const double a = std::exp(-double(kCtrl) / (fs * std::max(1e-3, p.glide / 3.)));
       v.pitch = v.target + (v.pitch - v.target) * a;
+      return;
     }
-    else
-    {
-      v.pitch = v.target;
-    }
+    // Semitones per Glide: an octave, a whole tone, or the whole interval
+    const double span = p.glideType == GlideType::RateTone ? 2.
+                        : p.glideType == GlideType::Time   ? v.glideSpan
+                                                           : 12.;
+    const double step = span * double(kCtrl) / (p.glide * fs);
+    const double d = v.target - v.pitch;
+    v.pitch = std::abs(d) <= step || step <= 0. ? v.target : v.pitch + std::copysign(step, d);
+  }
+
+  void controlVoice(Voice& v, const Params& p) noexcept
+  {
+    modulate(v, p);
+    glideStep(v, p);
     // Snapped to 0 at the end: an exponential never gets there, and every
     // coefficient cache would miss for the rest of the note
     v.kick = v.kick > 1e-4 ? v.kick * v.kickDecay : 0.;

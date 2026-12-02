@@ -32,6 +32,7 @@
 #include <score_test/Document.hpp>
 #include <score_test/Project.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -45,7 +46,7 @@ namespace
 constexpr auto kUuid = "3c8e5f1a-9d27-4b6e-a0c4-7f2d18e95b36";
 
 // The preset format stores values by port index: this is the frozen order
-constexpr std::array<std::string_view, 63> kPorts{
+constexpr std::array<std::string_view, 64> kPorts{
     "Input",        "Exciter",      "Hardness",    "Position",   "Force",
     "Noise",        "Engine",       "Tune",        "Fine",       "Decay",
     "Brightness",   "Stiffness",    "Tension",     "Detune",     "Material",
@@ -59,7 +60,41 @@ constexpr std::array<std::string_view, 63> kPorts{
     "LFO 2 Target", "LFO 2 Shape",  "LFO 2 Period", "LFO 2 Depth", "LFO 2 Delay",
     "LFO 3 Target", "LFO 3 Shape",  "LFO 3 Period", "LFO 3 Depth", "LFO 3 Delay",
     "LFO 4 Target", "LFO 4 Shape",  "LFO 4 Period", "LFO 4 Depth", "LFO 4 Delay",
-    "String Level", "Exciter Level", "Symp. Bend"};
+    "String Level", "Exciter Level", "Symp. Bend",
+    "Glide Type"};
+
+//! A document saved before the ports from `first` on existed: the original
+//! saved, without them
+std::unique_ptr<Process::ProcessModel> savedWithout(
+    const score::GUIApplicationContext& ctx, score::Document& doc,
+    const Process::ProcessModel& original, std::string_view first)
+{
+  JSONReader writer;
+  writer.readFrom(original);
+  auto json = readJson(writer.toByteArray());
+  auto& saved = json["Inlets"];
+  REQUIRE(saved.Size() == kPorts.size());
+  const auto at = std::size_t(std::find(kPorts.begin(), kPorts.end(), first) - kPorts.begin());
+  REQUIRE(at < kPorts.size());
+  REQUIRE(JsonValue{saved[rapidjson::SizeType(at)]["Custom"]}.toString() == QString::fromUtf8(first.data(), first.size()));
+  saved.Erase(saved.Begin() + at, saved.End());
+
+  auto& processes = ctx.interfaces<Process::ProcessFactoryList>();
+  JSONObject::Deserializer des{json};
+  std::unique_ptr<Process::ProcessModel> loaded{
+      deserialize_interface(processes, des, doc.context(), &doc.model())};
+  REQUIRE(loaded);
+  REQUIRE(loaded->inlets().size() == kPorts.size());
+  return loaded;
+}
+
+Process::ControlInlet* controlOf(Process::ProcessModel& proc, std::string_view name)
+{
+  for(auto* port : proc.inlets())
+    if(auto* c = qobject_cast<Process::ControlInlet*>(port); c && c->name().toStdString() == name)
+      return c;
+  return nullptr;
+}
 
 Process::ProcessModel* addCordito(const score::GUIApplicationContext&, score::Document& doc)
 {
@@ -158,20 +193,7 @@ TEST_CASE("Cordito: a document saved before Symp. Bend loads with it off", "[syn
           c->setValue(0.25f);
       }
 
-    JSONReader writer;
-    writer.readFrom(*original);
-    auto json = readJson(writer.toByteArray());
-    auto& saved = json["Inlets"];
-    REQUIRE(saved.Size() == kPorts.size());
-    REQUIRE(JsonValue{saved[saved.Size() - 1]["Custom"]}.toString() == "Symp. Bend");
-    saved.Erase(saved.End() - 1);
-
-    auto& processes = ctx.interfaces<Process::ProcessFactoryList>();
-    JSONObject::Deserializer des{json};
-    std::unique_ptr<Process::ProcessModel> loaded{
-        deserialize_interface(processes, des, doc->context(), &doc->model())};
-    REQUIRE(loaded);
-    REQUIRE(loaded->inlets().size() == kPorts.size());
+    auto loaded = savedWithout(ctx, *doc, *original, "Symp. Bend");
     for(std::size_t i = 0; i < kPorts.size(); i++)
     {
       INFO(kPorts[i]);
@@ -191,6 +213,35 @@ TEST_CASE("Cordito: a document saved before Symp. Bend loads with it off", "[syn
     CHECK(!paramsOf(*loaded).sympBend);
     CHECK(paramsOf(*loaded).sympTuning == crd::SympTuning::MajorFollow);
     CHECK(paramsOf(*original).sympBend);
+  });
+}
+
+TEST_CASE("Cordito: a document saved before Glide Type keeps its mode and its glide",
+          "[synthimi][cordito]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* original = addCordito(ctx, *doc);
+    if(!original)
+      SKIP("Cordito is not built");
+    // A new process: Glide Type at Exponential, what Glide always was
+    CHECK(paramsOf(*original).glideType == crd::GlideType::Exponential);
+
+    for(crd::PlayMode mode : {crd::PlayMode::Poly, crd::PlayMode::Mono, crd::PlayMode::Legato})
+    {
+      INFO("play mode " << int(mode));
+      controlOf(*original, "Play Mode")->setValue(int(mode));
+      controlOf(*original, "Glide")->setValue(ossia::vec2f{0.18f, 0.f});
+      // Moved, to see it come back to its default
+      controlOf(*original, "Glide Type")->setValue(int(crd::GlideType::RateTone));
+
+      auto loaded = savedWithout(ctx, *doc, *original, "Glide Type");
+      const auto p = paramsOf(*loaded);
+      CHECK(p.playMode == mode);
+      CHECK(std::abs(p.glide - 0.18) < 1e-6);
+      CHECK(p.glideType == crd::GlideType::Exponential);
+    }
   });
 }
 
