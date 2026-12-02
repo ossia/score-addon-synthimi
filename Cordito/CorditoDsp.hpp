@@ -52,6 +52,8 @@
 #include <ossia/detail/pod_vector.hpp>
 #include <ossia/detail/small_vector.hpp>
 
+#include <bitset>
+#include <limits>
 #include <vector>
 
 namespace crd
@@ -100,6 +102,11 @@ struct Voice
   double target = 60.; // semitones
   //! The interval the glide set out to cover, for Constant time
   double glideSpan = 0.;
+  //! The line the voice plays (Mono family, Duophonic), -1 for none
+  int line = -1;
+  //! When it started or last moved to a note, on the synth's clock: Poly
+  //! glide and Poly legato do not pair a note with its own chord
+  std::int64_t moved = 0;
   double position = 0.13;
   // The excitation's split between the polarisations: cos and sin of its
   // angle, set once per note rather than computed at every sample
@@ -152,6 +159,8 @@ struct Voice
   int pendingNote = 0, pendingChannel = 0;
   double pendingVelocity = 0.;
   std::uint64_t pendingStamp = 0;
+  //! Poly glide: the pitch it starts from, NaN for its own
+  double pendingFrom = 0.;
 
   // LFOs: each restarted with the note; what they add to each target (in the
   // target's units), ramped per sample for the targets read per sample
@@ -161,8 +170,11 @@ struct Voice
   bool modulated = false;
   [[nodiscard]] double modOf(LfoTarget t) const noexcept { return mod[std::size_t(t)]; }
 
-  //! The note to start once this voice has faded out; the newest wins
-  void queue(int note, int ch, double vel, std::uint64_t stamp) noexcept
+  //! The note to start once this voice has faded out; the newest wins. The
+  //! voice belongs to its line from now on.
+  void queue(
+      int note, int ch, double vel, std::uint64_t stamp, int toLine = -1,
+      double from = std::numeric_limits<double>::quiet_NaN()) noexcept
   {
     pending = true;
     pendingSustained = false;
@@ -170,6 +182,8 @@ struct Voice
     pendingChannel = ch;
     pendingVelocity = vel;
     pendingStamp = stamp;
+    pendingFrom = from;
+    line = toLine;
   }
 
   bool firstUpdate = true;
@@ -205,9 +219,9 @@ public:
     // never stops at their end
     sympLineSize = pow2(int(fs / kMinBentF0) + 16);
 
-    const std::size_t lines = std::size_t(kMaxVoices) * 4;
+    const std::size_t delayLines = std::size_t(kMaxVoices) * 4;
     pool.assign(
-        lines * std::size_t(lineSize) + std::size_t(kMaxSymp) * std::size_t(sympLineSize), 0.f);
+        delayLines * std::size_t(lineSize) + std::size_t(kMaxSymp) * std::size_t(sympLineSize), 0.f);
     std::size_t k = 0;
     for(auto& v : voices)
     {
@@ -220,7 +234,7 @@ public:
     }
     for(std::size_t i = 0; i < symp.strings.size(); i++)
       symp.strings[i].line.attach(
-          pool.data() + lines * std::size_t(lineSize) + i * std::size_t(sympLineSize),
+          pool.data() + delayLines * std::size_t(lineSize) + i * std::size_t(sympLineSize),
           sympLineSize);
     symp.count = 0;
     symp.tuning = SympTuning::Off;
@@ -244,6 +258,11 @@ public:
     channels = {};
     monoStack.clear();
     monoStack.reserve(128);
+    keyDown = {};
+    lines = {};
+    clock = 0;
+    pendingCount = 0;
+    hasLastPitch = {};
     prepared = true;
   }
 
@@ -260,6 +279,9 @@ public:
     const int d1 = size > 1 ? (bytes[1] & 0x7F) : 0;
     const int d2 = size > 2 ? (bytes[2] & 0x7F) : 0;
     auto& cs = channels[std::size_t(ch)];
+    // A chord whose window closes at this message's sample, before it
+    if(chordDue(p))
+      flush(p);
     switch(status)
     {
       case 0x90:
@@ -310,6 +332,8 @@ public:
               v.state = Voice::State::Stealing;
           }
           monoStack.clear();
+          lines = {};
+          pendingCount = 0;
           symp.keyCount = 0;
           symp.clear();
           body.reset();
@@ -372,8 +396,10 @@ public:
       stringLevelSm = p.stringLevel;
       exciterLevelSm = p.exciterLevel;
     }
-    for(int i = 0; i < frames; i++)
+    for(int i = 0; i < frames; i++, clock++)
     {
+      if(chordDue(p))
+        flush(p);
       if(ctrlCount == 0)
         control(p);
       ctrlCount = (ctrlCount + 1) % kCtrl;
@@ -524,11 +550,41 @@ private:
   std::uint64_t noteCount = 0;
   Rng rng;
   bool prepared = false;
-  //! Held notes in Mono and Legato, last on top: in place, never allocated
-  //! Each key as monoKey(note, channel): a key returned to is played with
-  //! its own channel's expression
+  //! Lines: 16 for the Mono family (one per channel with Line per channel,
+  //! else the first), then two per channel for Duophonic, low and high
+  static constexpr int kMonoLines = 16;
+  static constexpr int kLines = kMonoLines + 2 * 16;
+  struct Line
+  {
+    int voice = -1;    //!< the voice it plays, if that voice still is its own
+    int sounding = -1; //!< the key it plays, -1 for none
+  };
+  static constexpr int kMaxChord = 64;
+  struct PendingNote
+  {
+    int key;
+    double velocity;
+  };
+  //! Held keys of the Mono family and Duophonic, in the order they were
+  //! struck: in place, never allocated. Each key as key(note, channel): a
+  //! key returned to is played with its own channel's expression
   ossia::static_vector<int, 128> monoStack;
-  static constexpr int monoKey(int note, int ch) noexcept { return ch * 128 + note; }
+  //! The keys down, whatever the mode, and the velocity each was struck at
+  std::array<std::bitset<128>, 16> keyDown{};
+  std::array<double, 16 * 128> keyVelocity{};
+  std::array<Line, kLines> lines{};
+  //! The synth's clock, in samples
+  std::int64_t clock = 0;
+  //! Poly glide and Poly legato: the notes waiting for their chord, since
+  //! when, and the last note played in each group
+  std::array<PendingNote, kMaxChord> pendingNotes{};
+  int pendingCount = 0;
+  std::int64_t pendingSince = 0;
+  std::array<double, 16> lastPitch{};
+  std::array<bool, 16> hasLastPitch{};
+  //! The pairing's table, here rather than on the audio thread's stack
+  std::array<std::array<double, kMaxVoices + 1>, kMaxChord + 1> pairScore{};
+  std::array<std::array<std::uint8_t, kMaxVoices + 1>, kMaxChord + 1> pairHow{};
   //! The bank is shared while bends are per channel: it takes the bend of
   //! the channel that last played a note or moved its wheel
   int sympBendChannel = 0;
@@ -556,6 +612,95 @@ private:
   }
 
   // ---- Notes ------------------------------------------------------------
+  //
+  // As Deuterium's voice modes, on strings. The Mono family and Duophonic
+  // play lines: one string each, playing one of the held keys. A line's
+  // string is re-excited by a new key (Mono) or slides to it while it rings,
+  // its delay lines gliding, without being excited again (Legato). The poly
+  // modes pair each new note with a sounding one by pitch: Poly glide starts
+  // a string at that one's pitch, Poly legato moves that string to the note.
+
+  static constexpr int key(int note, int ch) noexcept { return ch * 128 + note; }
+  static constexpr int keyNote(int k) noexcept { return k % 128; }
+  static constexpr int keyChannel(int k) noexcept { return k / 128; }
+  bool keyHeld(int k) const noexcept
+  {
+    return keyDown[std::size_t(keyChannel(k))].test(std::size_t(keyNote(k)));
+  }
+
+  static int group(int ch, const Params& p) noexcept { return p.linePerChannel ? ch : 0; }
+  //! The Mono family on one line plays the first voice, as it always has
+  static bool firstVoiceLine(int l, const Params& p) noexcept
+  {
+    return l == 0 && monoFamily(p.playMode) && !p.linePerChannel;
+  }
+
+  //! The voice a line plays, or none
+  Voice* voiceOf(int l, const Params& p) noexcept
+  {
+    if(firstVoiceLine(l, p))
+      return &voices[0];
+    const int i = lines[std::size_t(l)].voice;
+    if(i < 0)
+      return nullptr;
+    auto& v = voices[std::size_t(i)];
+    return v.line == l && v.state != Voice::State::Free ? &v : nullptr;
+  }
+
+  //! The voice a line plays, else one for it: free, or stolen as Poly
+  //! steals
+  Voice* lineVoice(int l, const Params& p) noexcept
+  {
+    if(auto* v = voiceOf(l, p))
+      return v;
+    Voice* v = allocate(p.voices);
+    if(v)
+      lines[std::size_t(l)].voice = int(v - voices.data());
+    return v;
+  }
+
+  //! Whether a key of the group is held, and which one the line plays by the
+  //! note priority: -1 for none
+  bool anyHeld(int g, const Params& p) const noexcept
+  {
+    for(int k : monoStack)
+      if(group(keyChannel(k), p) == g)
+        return true;
+    return false;
+  }
+  int pickHeld(int g, const Params& p) const noexcept
+  {
+    int best = -1;
+    for(int k : monoStack)
+    {
+      if(group(keyChannel(k), p) != g)
+        continue;
+      switch(p.notePriority)
+      {
+        case NotePriority::Highest:
+          if(best < 0 || keyNote(k) >= keyNote(best))
+            best = k;
+          break;
+        case NotePriority::Lowest:
+          if(best < 0 || keyNote(k) <= keyNote(best))
+            best = k;
+          break;
+        default:
+          best = k;
+          break;
+      }
+    }
+    return best;
+  }
+
+  //! Moves the target of a voice; without a glide the pitch jumps there
+  static void retarget(Voice& v, int note, bool glide) noexcept
+  {
+    v.target = note;
+    if(!glide)
+      v.pitch = note;
+    v.glideSpan = std::abs(v.target - v.pitch);
+  }
 
   void noteOn(int note, int ch, double vel, const Params& p) noexcept
   {
@@ -565,12 +710,86 @@ private:
     symp.keyOn(note, ch);
     sympBendChannel = ch;
 
-    if(p.playMode != PlayMode::Poly)
-    {
-      monoNoteOn(note, ch, vel, p);
-      return;
-    }
+    // Struck again while it waits for its chord: the first strike first
+    if(pendingCount > 0 && isPending(key(note, ch)))
+      flush(p);
+    keyDown[std::size_t(ch)].set(std::size_t(note));
+    keyVelocity[std::size_t(key(note, ch))] = vel;
+    play(note, ch, vel, p);
+  }
 
+  //! A key down, into the play mode
+  void play(int note, int ch, double vel, const Params& p) noexcept
+  {
+    if(pairing(p.playMode))
+      gather(note, ch, vel, p);
+    else if(monoFamily(p.playMode))
+      monoNoteOn(note, ch, vel, p);
+    else if(p.playMode == PlayMode::Duophonic)
+    {
+      pushKey(key(note, ch));
+      updateDuo(group(ch, p), p);
+    }
+    else
+      polyNoteOn(note, ch, vel, p, std::numeric_limits<double>::quiet_NaN());
+  }
+
+  void pushKey(int k) noexcept
+  {
+    ossia::remove_erase(monoStack, k);
+    if(monoStack.size() < monoStack.capacity())
+      monoStack.push_back(k);
+  }
+
+  //! A free voice, else the quietest released one, else the quietest, which
+  //! is set fading out. When every voice is already fading out: one with no
+  //! note waiting yet, else the one whose note has waited longest. The
+  //! newest notes are the ones that sound.
+  Voice* allocate(int cap) noexcept
+  {
+    for(int i = 0; i < cap; i++)
+    {
+      auto& v = voices[std::size_t(i)];
+      if(v.state == Voice::State::Free)
+        return &v;
+    }
+    Voice* best = nullptr;
+    for(int pass = 0; pass < 2 && !best; pass++)
+    {
+      for(int i = 0; i < cap; i++)
+      {
+        auto& v = voices[std::size_t(i)];
+        if(v.state != Voice::State::Active)
+          continue;
+        if(pass == 0 && v.held)
+          continue;
+        if(!best || v.env < best->env)
+          best = &v;
+      }
+    }
+    if(!best)
+    {
+      for(int i = 0; i < cap; i++)
+      {
+        auto& v = voices[std::size_t(i)];
+        if(!v.pending)
+        {
+          best = &v;
+          break;
+        }
+        if(!best || v.pendingStamp < best->pendingStamp)
+          best = &v;
+      }
+    }
+    // Fade the stolen voice out over a few ms rather than cutting it
+    if(best)
+      best->state = Voice::State::Stealing;
+    return best;
+  }
+
+  //! from: the pitch the note glides from, NaN for its own
+  void polyNoteOn(int note, int ch, double vel, const Params& p, double from) noexcept
+  {
     const int cap = p.voices;
     // 1. The same key: excite the string again, adding to what rings. Only if
     // it is the same string: a voice keeps the engine and exciter it started
@@ -596,98 +815,73 @@ private:
         return;
       }
     }
-    // 2. A free voice
-    for(int i = 0; i < cap; i++)
+    // 2. A free voice, 3. a stolen one
+    if(Voice* v = allocate(cap))
     {
-      auto& v = voices[std::size_t(i)];
-      if(v.state == Voice::State::Free)
-      {
-        start(v, note, ch, vel, p);
-        return;
-      }
-    }
-    // 3. The quietest released voice, 4. the quietest voice
-    Voice* best = nullptr;
-    for(int pass = 0; pass < 2 && !best; pass++)
-    {
-      for(int i = 0; i < cap; i++)
-      {
-        auto& v = voices[std::size_t(i)];
-        if(v.state != Voice::State::Active)
-          continue;
-        if(pass == 0 && v.held)
-          continue;
-        if(!best || v.env < best->env)
-          best = &v;
-      }
-    }
-    if(!best)
-    {
-      // Every voice is already fading out: wait on one with no note waiting
-      // yet, else replace the note that has waited longest. The newest notes
-      // are the ones that sound.
-      for(int i = 0; i < cap; i++)
-      {
-        auto& v = voices[std::size_t(i)];
-        if(!v.pending)
-        {
-          best = &v;
-          break;
-        }
-        if(!best || v.pendingStamp < best->pendingStamp)
-          best = &v;
-      }
-    }
-    if(best)
-    {
-      // Fade the stolen voice out over a few ms rather than cutting it
-      best->state = Voice::State::Stealing;
-      best->queue(note, ch, vel, ++stampCounter);
+      if(v->state == Voice::State::Free)
+        start(*v, note, ch, vel, p, from);
+      else
+        v->queue(note, ch, vel, ++stampCounter, -1, from);
     }
   }
 
   void monoNoteOn(int note, int ch, double vel, const Params& p) noexcept
   {
-    auto& v = voices[0];
-    const bool wasHeld = !monoStack.empty();
-    ossia::remove_erase(monoStack, monoKey(note, ch));
-    if(monoStack.size() < monoStack.capacity())
-      monoStack.push_back(monoKey(note, ch));
+    const int g = group(ch, p);
+    const bool wasHeld = anyHeld(g, p);
+    pushKey(key(note, ch));
+    // A key the note priority does not pick only joins the held ones
+    if(pickHeld(g, p) != key(note, ch))
+      return;
+    playLine(g, note, ch, vel, p, wasHeld);
+  }
 
+  //! Plays a key on a line. connected: another key of the line was held,
+  //! the legato modes slide to it then; the fingered modes only glide then.
+  void playLine(int l, int note, int ch, double vel, const Params& p, bool connected) noexcept
+  {
+    const bool legato = p.playMode == PlayMode::Legato
+                        || p.playMode == PlayMode::LegatoFingered
+                        || p.playMode == PlayMode::Duophonic;
+    const bool slide = connected
+                       || (p.playMode != PlayMode::MonoFingered
+                           && p.playMode != PlayMode::LegatoFingered
+                           && p.playMode != PlayMode::Duophonic);
+    Voice* vp = lineVoice(l, p);
+    if(!vp)
+      return;
+    auto& v = *vp;
+    lines[std::size_t(l)].sounding = key(note, ch);
     if(v.state == Voice::State::Active && !sameString(v, p))
     {
       // Another engine or exciter since: fade it out, start this one fresh
       v.state = Voice::State::Stealing;
-      v.queue(note, ch, vel, ++stampCounter);
+      v.queue(note, ch, vel, ++stampCounter, l);
     }
     else if(v.state == Voice::State::Active)
     {
       v.note = note;
       v.channel = ch;
-      retarget(v, note);
+      v.line = l;
+      v.moved = clock;
+      retarget(v, note, slide);
       v.held = true;
       v.sustained = false;
       v.damp = 0.;
       // Legato: slide without exciting the string again; the bow keeps on
-      if(p.playMode == PlayMode::Legato && wasHeld)
+      if(legato && connected)
         return;
       excite(v, vel, p, false);
     }
     else if(v.state == Voice::State::Free)
     {
       start(v, note, ch, vel, p);
+      v.line = l;
     }
     else
     {
-      v.queue(note, ch, vel, ++stampCounter);
+      v.queue(note, ch, vel, ++stampCounter, l);
     }
-  }
-
-  //! Moves the target of a voice, which glides there
-  static void retarget(Voice& v, int note) noexcept
-  {
-    v.target = note;
-    v.glideSpan = std::abs(v.target - v.pitch);
   }
 
   //! Whether a sounding voice is the string the current settings would start
@@ -698,29 +892,41 @@ private:
 
   void noteOff(int note, int ch, const Params& p) noexcept
   {
+    // Let go while it waits for its chord: it sounds first, then stops
+    if(pendingCount > 0 && isPending(key(note, ch)))
+      flush(p);
+    keyDown[std::size_t(ch)].reset(std::size_t(note));
     const bool pedal = channels[std::size_t(ch)].sustain;
     // Always: a note-off arriving after a switch from Mono must not let a
     // later one glide back to a key that is not held any more
-    ossia::remove_erase(monoStack, monoKey(note, ch));
+    ossia::remove_erase(monoStack, key(note, ch));
     symp.keyOff(note, ch, pedal);
 
-    bool voice0Done = false;
-    if(p.playMode != PlayMode::Poly)
+    // Lines move on first: a voice that moves to another key is not released
+    const Voice* moved = nullptr;
+    if(monoFamily(p.playMode))
     {
-      auto& v = voices[0];
-      if(v.state == Voice::State::Active && v.note == note && v.channel == ch)
+      const int l = group(ch, p);
+      if(Voice* v = voiceOf(l, p);
+         v && v->state == Voice::State::Active && v->note == note && v->channel == ch)
       {
-        voice0Done = true;
-        leaveMonoKey(v, p);
+        moved = v;
+        leaveLine(l, *v, p);
       }
     }
+    else if(p.playMode == PlayMode::Duophonic)
+      updateDuo(group(ch, p), p);
 
-    // Whatever the mode: notes played before a switch from Poly to Mono or
-    // Legato are on other voices, and were never released (a held bow went
-    // on bowing forever)
-    for(std::size_t i = voice0Done ? 1 : 0; i < voices.size(); i++)
+    // Poly legato gathering a chord: the strings of the keys let go now are
+    // what its notes may continue. Released once it is paired, if none does.
+    const bool defer = p.playMode == PlayMode::PolyLegato && pendingCount > 0;
+
+    // Whatever the mode: notes played before a switch of mode are on other
+    // voices, and were never released (a held bow went on bowing forever)
+    for(auto& v : voices)
     {
-      auto& v = voices[i];
+      if(&v == moved)
+        continue;
       if(v.state == Voice::State::Stealing && v.pending && v.pendingNote == note
          && v.pendingChannel == ch)
       {
@@ -734,6 +940,8 @@ private:
       }
       if(v.state != Voice::State::Active || v.note != note || v.channel != ch
          || !v.held)
+        continue;
+      if(defer && v.line < 0)
         continue;
       letGo(v, p);
     }
@@ -749,18 +957,340 @@ private:
       release(v, p);
   }
 
-  //! The key Mono or Legato plays let go: back to the newest key still held,
-  //! with its channel, or let go
-  void leaveMonoKey(Voice& v, const Params& p) noexcept
+  //! The key a Mono line plays let go: to the held key the note priority
+  //! picks, with its channel, or let go. Mono strikes it, Legato slides.
+  void leaveLine(int l, Voice& v, const Params& p) noexcept
   {
-    if(monoStack.empty())
+    const int back = pickHeld(l, p);
+    if(back < 0)
+    {
+      lines[std::size_t(l)].sounding = -1;
       return letGo(v, p);
-    const int k = monoStack.back();
-    v.note = k % 128;
-    v.channel = k / 128;
-    retarget(v, v.note);
-    if(p.playMode == PlayMode::Mono)
+    }
+    lines[std::size_t(l)].sounding = back;
+    v.note = keyNote(back);
+    v.channel = keyChannel(back);
+    v.moved = clock;
+    retarget(v, v.note, true);
+    if(p.playMode == PlayMode::Mono || p.playMode == PlayMode::MonoFingered)
       excite(v, v.velocity, p, false);
+  }
+
+  //! Duophonic: the low line plays the lowest key held, the high line the
+  //! highest; a single key sounds once, on the low line. A line that moves
+  //! while its string still holds a key slides to its new key; from
+  //! silence, it plays a new note.
+  void updateDuo(int g, const Params& p) noexcept
+  {
+    const int lo = kMonoLines + 2 * g, hi = lo + 1;
+    int kLo = -1, kHi = -1;
+    for(int k : monoStack)
+    {
+      if(group(keyChannel(k), p) != g)
+        continue;
+      if(kLo < 0 || keyNote(k) < keyNote(kLo))
+        kLo = k;
+      if(kHi < 0 || keyNote(k) > keyNote(kHi))
+        kHi = k;
+    }
+    if(kHi >= 0 && kLo >= 0 && keyNote(kHi) == keyNote(kLo))
+      kHi = -1;
+
+    // A line already playing a key keeps it, the lines changing sides
+    auto& a = lines[std::size_t(lo)];
+    auto& b = lines[std::size_t(hi)];
+    if((kLo >= 0 && b.sounding == kLo && a.sounding != kLo)
+       || (kHi >= 0 && a.sounding == kHi && b.sounding != kHi))
+    {
+      Voice* va = voiceOf(lo, p);
+      Voice* vb = voiceOf(hi, p);
+      std::swap(a, b);
+      if(va)
+        va->line = hi;
+      if(vb)
+        vb->line = lo;
+    }
+
+    const auto follow = [&](int l, int k) {
+      auto& line = lines[std::size_t(l)];
+      Voice* v = voiceOf(l, p);
+      if(k < 0)
+      {
+        // Nothing for this side: its key is let go below, as any other, or
+        // it is held and belongs to the other side
+        if(line.sounding >= 0 && keyHeld(line.sounding) && v && v->held)
+          letGo(*v, p);
+        line.sounding = -1;
+        return;
+      }
+      if(line.sounding == k)
+        return;
+      const bool moving
+          = line.sounding >= 0 && v && v->state == Voice::State::Active && v->held;
+      playLine(
+          l, keyNote(k), keyChannel(k), keyVelocity[std::size_t(k)], p, moving);
+    };
+    follow(lo, kLo);
+    follow(hi, kHi);
+  }
+
+  // ---- Poly glide and Poly legato: chords and their pairing ---------------
+
+  //! Poly glide and Poly legato with no Chord Window: a voice younger than
+  //! this is one of the chord being played, not a note to pair it with
+  static constexpr double kChordGuard = 0.025;
+
+  bool isPending(int k) const noexcept
+  {
+    for(int i = 0; i < pendingCount; i++)
+      if(pendingNotes[std::size_t(i)].key == k)
+        return true;
+    return false;
+  }
+
+  void gather(int note, int ch, double vel, const Params& p) noexcept
+  {
+    if(pendingCount == 0)
+      pendingSince = clock;
+    if(pendingCount < kMaxChord)
+      pendingNotes[std::size_t(pendingCount++)] = {key(note, ch), vel};
+    if(p.chordWindow <= 0.)
+      flush(p);
+  }
+
+  //! Whether the chord gathered is due
+  bool chordDue(const Params& p) const noexcept
+  {
+    return pendingCount > 0 && clock - pendingSince >= std::int64_t(p.chordWindow * fs);
+  }
+
+  //! Pairs the sorted new notes with the sorted sounding ones without
+  //! crossing: the most pairs, then the smallest total distance, never
+  //! further apart than the max interval. out[i]: the source of note i, -1
+  //! for none.
+  void pairByPitch(
+      const double* notes, int n, const double* sources, int m, double maxInterval,
+      int* out) noexcept
+  {
+    static constexpr double big = 1e6;
+    for(int i = 0; i <= n; i++)
+      for(int j = 0; j <= m; j++)
+      {
+        auto& d = pairScore[std::size_t(i)][std::size_t(j)];
+        auto& h = pairHow[std::size_t(i)][std::size_t(j)];
+        if(i == 0 || j == 0)
+        {
+          d = 0.;
+          h = i == 0 ? 1 : 0;
+          continue;
+        }
+        double best = pairScore[std::size_t(i - 1)][std::size_t(j)];
+        std::uint8_t how = 0;
+        if(pairScore[std::size_t(i)][std::size_t(j - 1)] > best)
+        {
+          best = pairScore[std::size_t(i)][std::size_t(j - 1)];
+          how = 1;
+        }
+        const double dist = std::abs(notes[i - 1] - sources[j - 1]);
+        const double paired = pairScore[std::size_t(i - 1)][std::size_t(j - 1)] + big - dist;
+        if(dist <= maxInterval && paired > best)
+        {
+          best = paired;
+          how = 2;
+        }
+        d = best;
+        h = how;
+      }
+    for(int i = 0; i < n; i++)
+      out[i] = -1;
+    int i = n, j = m;
+    while(i > 0 && j > 0)
+    {
+      const auto how = pairHow[std::size_t(i)][std::size_t(j)];
+      if(how == 2)
+      {
+        out[i - 1] = j - 1;
+        i--;
+        j--;
+      }
+      else if(how == 1)
+        j--;
+      else
+        i--;
+    }
+  }
+
+  //! The chord gathered, paired and played
+  void flush(const Params& p) noexcept
+  {
+    const int n = pendingCount;
+    pendingCount = 0;
+    if(n == 0)
+      return;
+    std::array<PendingNote, kMaxChord> chord;
+    std::copy_n(pendingNotes.begin(), n, chord.begin());
+
+    if(!pairing(p.playMode))
+    {
+      // The mode changed while the chord gathered: played as it is now
+      for(int i = 0; i < n; i++)
+        if(keyHeld(chord[std::size_t(i)].key))
+          play(
+              keyNote(chord[std::size_t(i)].key), keyChannel(chord[std::size_t(i)].key),
+              chord[std::size_t(i)].velocity, p);
+      releaseKeysUp(p);
+      return;
+    }
+    const bool legato = p.playMode == PlayMode::PolyLegato;
+    const bool fromLast = !legato && p.glideFrom == GlideFrom::Last;
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+
+    // The last key struck in each group, before the chord is sorted
+    std::array<int, 16> lastStruck;
+    lastStruck.fill(-1);
+    for(int i = 0; i < n; i++)
+    {
+      const int k = chord[std::size_t(i)].key;
+      lastStruck[std::size_t(group(keyChannel(k), p))] = keyNote(k);
+    }
+
+    // A key whose string already sounds is struck again, as in Poly: one
+    // string per key
+    int m = 0;
+    for(int i = 0; i < n; i++)
+    {
+      const auto c = chord[std::size_t(i)];
+      bool sounds = false;
+      for(auto& v : voices)
+        sounds = sounds
+                 || (v.state == Voice::State::Active && v.note == keyNote(c.key)
+                     && v.channel == keyChannel(c.key) && sameString(v, p));
+      if(sounds)
+        polyNoteOn(keyNote(c.key), keyChannel(c.key), c.velocity, p, nan);
+      else
+        chord[std::size_t(m++)] = c;
+    }
+    const int count = m;
+    std::sort(chord.begin(), chord.begin() + count, [](const auto& a, const auto& b) {
+      return keyNote(a.key) < keyNote(b.key);
+    });
+
+    // What the notes pair with: the last note of each group (Poly glide from
+    // the last note), else the sounding strings, by pitch. Poly legato: only
+    // those whose key is held, or held by the pedal, and of the same string.
+    struct Source
+    {
+      int voice;
+      int group;
+      double pitch;
+    };
+    std::array<Source, kMaxVoices> sources;
+    int ns = 0;
+    if(fromLast)
+    {
+      for(int g = 0; g < 16 && ns < kMaxVoices; g++)
+        if(hasLastPitch[std::size_t(g)])
+          sources[std::size_t(ns++)] = {-1, g, lastPitch[std::size_t(g)]};
+    }
+    else
+    {
+      const auto guard
+          = p.chordWindow > 0. ? std::int64_t(0) : std::int64_t(kChordGuard * fs);
+      for(int i = 0; i < kMaxVoices; i++)
+      {
+        const auto& v = voices[std::size_t(i)];
+        if(v.state != Voice::State::Active || clock - v.moved < guard)
+          continue;
+        if(legato && (!v.held || !sameString(v, p)))
+          continue;
+        sources[std::size_t(ns++)] = {i, group(v.channel, p), v.pitch};
+      }
+      std::sort(sources.begin(), sources.begin() + ns, [](const auto& a, const auto& b) {
+        return a.pitch < b.pitch;
+      });
+    }
+
+    std::array<int, kMaxChord> pair;
+    pair.fill(-1);
+    const double maxInterval = p.maxInterval;
+    if(fromLast)
+    {
+      for(int i = 0; i < count; i++)
+      {
+        const int k = chord[std::size_t(i)].key;
+        for(int s = 0; s < ns; s++)
+          if(sources[std::size_t(s)].group == group(keyChannel(k), p)
+             && std::abs(keyNote(k) - sources[std::size_t(s)].pitch) <= maxInterval)
+            pair[std::size_t(i)] = s;
+      }
+    }
+    else
+    {
+      for(int g = 0; g < (p.linePerChannel ? 16 : 1); g++)
+      {
+        std::array<double, kMaxChord> np;
+        std::array<double, kMaxVoices> sp;
+        std::array<int, kMaxChord> ni, out;
+        std::array<int, kMaxVoices> si;
+        int nn = 0, mm = 0;
+        for(int i = 0; i < count; i++)
+          if(group(keyChannel(chord[std::size_t(i)].key), p) == g)
+          {
+            np[std::size_t(nn)] = keyNote(chord[std::size_t(i)].key);
+            ni[std::size_t(nn++)] = i;
+          }
+        for(int s = 0; s < ns; s++)
+          if(sources[std::size_t(s)].group == g)
+          {
+            sp[std::size_t(mm)] = sources[std::size_t(s)].pitch;
+            si[std::size_t(mm++)] = s;
+          }
+        if(nn == 0 || mm == 0)
+          continue;
+        pairByPitch(np.data(), nn, sp.data(), mm, maxInterval, out.data());
+        for(int i = 0; i < nn; i++)
+          if(out[std::size_t(i)] >= 0)
+            pair[std::size_t(ni[std::size_t(i)])] = si[std::size_t(out[std::size_t(i)])];
+      }
+    }
+
+    for(int i = 0; i < count; i++)
+    {
+      const auto c = chord[std::size_t(i)];
+      const int note = keyNote(c.key), ch = keyChannel(c.key);
+      const int s = pair[std::size_t(i)];
+      if(s >= 0 && legato)
+      {
+        // The held string slides to this note, without a new attack
+        auto& v = voices[std::size_t(sources[std::size_t(s)].voice)];
+        v.note = note;
+        v.channel = ch;
+        v.moved = clock;
+        retarget(v, note, true);
+        v.held = true;
+        v.sustained = false;
+        v.damp = 0.;
+        continue;
+      }
+      polyNoteOn(note, ch, c.velocity, p, s >= 0 ? sources[std::size_t(s)].pitch : nan);
+    }
+    for(std::size_t g = 0; g < lastStruck.size(); g++)
+      if(lastStruck[g] >= 0)
+      {
+        lastPitch[g] = lastStruck[g];
+        hasLastPitch[g] = true;
+      }
+    releaseKeysUp(p);
+  }
+
+  //! The strings whose key went up while a chord gathered, which no note
+  //! took over
+  void releaseKeysUp(const Params& p) noexcept
+  {
+    for(auto& v : voices)
+      if(v.state == Voice::State::Active && v.held && !v.sustained && v.line < 0
+         && !keyHeld(key(v.note, v.channel)))
+        letGo(v, p);
   }
 
   //! All notes off: every key of the channel let go, as by its note-off.
@@ -768,11 +1298,21 @@ private:
   void allNotesOff(int ch, const Params& p) noexcept
   {
     const bool pedal = channels[std::size_t(ch)].sustain;
+    // Its notes gathered for a chord never sound
+    int w = 0;
+    for(int i = 0; i < pendingCount; i++)
+      if(keyChannel(pendingNotes[std::size_t(i)].key) != ch)
+        pendingNotes[std::size_t(w++)] = pendingNotes[std::size_t(i)];
+    pendingCount = w;
+    keyDown[std::size_t(ch)].reset();
     monoStack.erase(
         std::remove_if(
-            monoStack.begin(), monoStack.end(), [ch](int k) { return k / 128 == ch; }),
+            monoStack.begin(), monoStack.end(), [ch](int k) { return keyChannel(k) == ch; }),
         monoStack.end());
     symp.keysOff(ch, pedal);
+    if(p.playMode == PlayMode::Duophonic)
+      for(int g = 0; g < (p.linePerChannel ? 16 : 1); g++)
+        updateDuo(g, p);
     for(std::size_t i = 0; i < voices.size(); i++)
     {
       auto& v = voices[i];
@@ -785,8 +1325,9 @@ private:
       }
       if(v.channel != ch || !v.held)
         continue;
-      if(i == 0 && p.playMode != PlayMode::Poly && v.state == Voice::State::Active)
-        leaveMonoKey(v, p);
+      const int l = monoFamily(p.playMode) ? group(ch, p) : -1;
+      if(l >= 0 && voiceOf(l, p) == &v && v.state == Voice::State::Active)
+        leaveLine(l, v, p);
       else
         letGo(v, p);
     }
@@ -826,19 +1367,29 @@ private:
     }
   }
 
-  void start(Voice& v, int note, int ch, double vel, const Params& p) noexcept
+  //! from: the pitch it glides from (Poly glide), NaN for its own
+  void start(
+      Voice& v, int note, int ch, double vel, const Params& p,
+      double from = std::numeric_limits<double>::quiet_NaN()) noexcept
   {
     v = resetVoice(v);
     v.state = Voice::State::Active;
     v.note = note;
     v.channel = ch;
     v.stamp = ++stampCounter;
+    v.moved = clock;
     // A note starts at the pressure its channel already has
     v.pressure = rawPressure(v);
     v.held = true;
     v.engine = p.engine;
     v.exciter = resolveExciter(p.engine, p.exciter);
     v.pitch = v.target = note;
+    // Excited at the pitch it starts from, as a string would be
+    if(finite(from) && glides(p.playMode) && p.glide > 0.)
+    {
+      v.pitch = from;
+      v.glideSpan = std::abs(note - from);
+    }
     v.firstUpdate = true;
     excite(v, vel, p, true);
     // The string needs its length before its first sample, not at the next
@@ -1223,11 +1774,11 @@ private:
     v.modulated = moving;
   }
 
-  //! The pitch of a voice towards its note, by one control period, in Mono
-  //! and Legato. The delay lines follow it sample by sample.
+  //! The pitch of a voice towards its note, by one control period. The
+  //! delay lines follow it sample by sample.
   void glideStep(Voice& v, const Params& p) const noexcept
   {
-    if(p.playMode == PlayMode::Poly || p.glide <= 0.)
+    if(!glides(p.playMode) || p.glide <= 0.)
     {
       v.pitch = v.target;
       return;
@@ -1676,13 +2227,14 @@ private:
       if(v.stealGain <= 0.)
       {
         const bool pend = v.pending, sustained = v.pendingSustained;
-        const int n = v.pendingNote, c = v.pendingChannel;
-        const double vel = v.pendingVelocity;
+        const int n = v.pendingNote, c = v.pendingChannel, line = v.line;
+        const double vel = v.pendingVelocity, from = v.pendingFrom;
         v = resetVoice(v);
         if(pend)
         {
-          start(v, n, c, vel, p);
+          start(v, n, c, vel, p, from);
           v.sustained = sustained;
+          v.line = line;
         }
         return;
       }

@@ -125,11 +125,23 @@ enum class Body : int
   Metal
 };
 
+//! As Deuterium's voice modes, in its order. The Mono family plays one
+//! string per line, which a new key re-excites (Mono) or slides to without
+//! a new attack (Legato); the fingered ones only glide into a key struck
+//! while another is held. Duophonic plays two legato lines, the lowest and
+//! the highest key held. Poly glide starts each note from the pitch of a
+//! previous one; Poly legato moves a held string to the new note instead
+//! of starting another one.
 enum class PlayMode : int
 {
   Poly = 0,
   Mono,
-  Legato
+  Legato,
+  MonoFingered,
+  LegatoFingered,
+  Duophonic,
+  PolyGlide,
+  PolyLegato
 };
 
 //! What Glide is: the time of an octave, of a whole tone, of any glide, or
@@ -141,6 +153,39 @@ enum class GlideType : int
   Time,
   Exponential
 };
+
+//! Which held key the Mono family plays
+enum class NotePriority : int
+{
+  Last = 0,
+  Highest,
+  Lowest
+};
+
+//! Where Poly glide starts a note: the nearest note sounding, or the last
+//! note played
+enum class GlideFrom : int
+{
+  Nearest = 0,
+  Last
+};
+
+//! The play modes whose notes glide
+[[nodiscard]] inline constexpr bool glides(PlayMode m) noexcept
+{
+  return m != PlayMode::Poly;
+}
+//! The play modes whose keys go to lines of one string each
+[[nodiscard]] inline constexpr bool monoFamily(PlayMode m) noexcept
+{
+  return m == PlayMode::Mono || m == PlayMode::Legato || m == PlayMode::MonoFingered
+         || m == PlayMode::LegatoFingered;
+}
+//! The play modes that pair new notes with the sounding ones
+[[nodiscard]] inline constexpr bool pairing(PlayMode m) noexcept
+{
+  return m == PlayMode::PolyGlide || m == PlayMode::PolyLegato;
+}
 
 //! Where channel pressure, polyphonic aftertouch and MPE pressure go
 enum class Pressure : int
@@ -184,8 +229,10 @@ inline constexpr int kEngineCount = 5;
 inline constexpr int kExciterCount = 7;
 inline constexpr int kSympTuningCount = 13;
 inline constexpr int kBodyCount = 9;
-inline constexpr int kPlayModeCount = 3;
+inline constexpr int kPlayModeCount = 8;
 inline constexpr int kGlideTypeCount = 4;
+inline constexpr int kNotePriorityCount = 3;
+inline constexpr int kGlideFromCount = 2;
 inline constexpr int kPressureCount = 6;
 inline constexpr int kLfoTargetCount = 9;
 inline constexpr int kLfoShapeCount = 6;
@@ -284,6 +331,16 @@ struct Params
   double glide = 0.;     // seconds
   //! Exponential: what Glide was before it had a type
   GlideType glideType = GlideType::Exponential;
+  NotePriority notePriority = NotePriority::Last;
+  //! Poly glide and Poly legato: notes further apart are never paired
+  int maxInterval = 12; // semitones
+  //! Poly glide and Poly legato: the notes struck within it are a chord,
+  //! paired with the sounding ones as a whole once it closes. They wait for
+  //! it. At 0 each note is paired as it comes, with the nearest.
+  double chordWindow = 0.; // seconds
+  GlideFrom glideFrom = GlideFrom::Nearest;
+  //! One line per MIDI channel (MPE), and pairing within each channel
+  bool linePerChannel = false;
   double bendRange = 2.; // semitones
   double velForce = 0.7;
   Pressure pressure = Pressure::Auto;
@@ -340,6 +397,10 @@ struct Params
     playMode = saneEnum(playMode, kPlayModeCount);
     glide = sane(glide, 0., 2., 0.);
     glideType = saneEnum(glideType, kGlideTypeCount);
+    notePriority = saneEnum(notePriority, kNotePriorityCount);
+    maxInterval = std::clamp(maxInterval, 1, 48);
+    chordWindow = sane(chordWindow, 0., 0.1, 0.);
+    glideFrom = saneEnum(glideFrom, kGlideFromCount);
     bendRange = sane(bendRange, 0., kMaxBendRange, 2.);
     velForce = sane(velForce, 0., 1., 0.7);
     pressure = saneEnum(pressure, kPressureCount);

@@ -23,6 +23,8 @@ static_assert(avnd::enum_names<SympTuning>().size() == kSympTuningCount);
 static_assert(avnd::enum_names<Body>().size() == kBodyCount);
 static_assert(avnd::enum_names<PlayMode>().size() == kPlayModeCount);
 static_assert(avnd::enum_names<GlideType>().size() == kGlideTypeCount);
+static_assert(avnd::enum_names<NotePriority>().size() == kNotePriorityCount);
+static_assert(avnd::enum_names<GlideFrom>().size() == kGlideFromCount);
 static_assert(avnd::enum_names<Pressure>().size() == kPressureCount);
 static_assert(avnd::enum_names<LfoTarget>().size() == kLfoTargetCount);
 static_assert(avnd::enum_names<LfoShape>().size() == kLfoShapeCount);
@@ -111,7 +113,18 @@ public:
     halp::knob_f32<"Coupling", halp::range{0., 1., 0.}> coupling;
 
     // Play
-    halp::combobox_t<"Play Mode", PlayMode> play_mode;
+    struct play_mode_t : halp::combobox_t<"Play Mode", PlayMode>
+    {
+      // Deuterium's names, in the order of PlayMode: the value stored is the
+      // index
+      struct range
+      {
+        std::string_view values[kPlayModeCount]{
+            "Poly",            "Mono",      "Legato",     "Mono fingered",
+            "Legato fingered", "Duophonic", "Poly glide", "Poly legato"};
+        PlayMode init{};
+      };
+    } play_mode;
     halp::time_chooser<"Glide", halp::range{0., 2., 0.}> glide;
     halp::spinbox_i32<"Bend Range", halp::range{0, 48, 2}> bend_range;
     halp::knob_f32<"Vel->Force", halp::range{0., 1., 0.7}> vel_force;
@@ -157,6 +170,18 @@ public:
       // Not only through the host: the processor on its own starts there too
       glide_type_t() noexcept { value = range{}.init; }
     } glide_type;
+    halp::combobox_t<"Note Priority", NotePriority> note_priority;
+    halp::spinbox_i32<"Max Interval", halp::range{1, 48, 12}> max_interval;
+    halp::time_chooser<"Chord Window", halp::range{0., 0.1, 0.}> chord_window;
+    struct glide_from_t : halp::combobox_t<"Poly Glide From", GlideFrom>
+    {
+      struct range
+      {
+        std::string_view values[kGlideFromCount]{"Nearest note", "Last note"};
+        GlideFrom init{};
+      };
+    } glide_from;
+    halp::toggle<"Line per Channel"> line_per_channel;
   } inputs;
 
   struct
@@ -215,6 +240,11 @@ public:
     p.exciterLevel = in.exciter_level.value;
     p.sympBend = in.symp_bend.value;
     p.glideType = in.glide_type.value;
+    p.notePriority = in.note_priority.value;
+    p.maxInterval = in.max_interval.value;
+    p.chordWindow = in.chord_window.value;
+    p.glideFrom = in.glide_from.value;
+    p.linePerChannel = in.line_per_channel.value;
     const auto lfo = [](const auto& target, const auto& shape, const auto& period,
                         const auto& depth, const auto& delay) {
       return LfoParams{target.value, shape.value, period.value, depth.value, delay.value};
@@ -276,6 +306,20 @@ public:
   using body_on = halp::enabled_when<
       &ins::body, Body::Guitar, Body::Violin, Body::Cello, Body::Harp, Body::Gourd,
       Body::Soundboard, Body::Box, Body::Metal>;
+  //! Glide in every mode but Poly
+  using gliding = halp::enabled_when<
+      &ins::play_mode, PlayMode::Mono, PlayMode::Legato, PlayMode::MonoFingered,
+      PlayMode::LegatoFingered, PlayMode::Duophonic, PlayMode::PolyGlide,
+      PlayMode::PolyLegato>;
+  //! The note priority picks the key of a Mono line: Duophonic plays the
+  //! lowest and the highest
+  using prioritised = halp::enabled_when<
+      &ins::play_mode, PlayMode::Mono, PlayMode::Legato, PlayMode::MonoFingered,
+      PlayMode::LegatoFingered>;
+  //! Lines of one string each, or pairing per channel
+  using lined = gliding;
+  //! Pairing new notes with the sounding ones
+  using paired = halp::enabled_when<&ins::play_mode, PlayMode::PolyGlide, PlayMode::PolyLegato>;
   //! Nor an LFO's settings while it moves nothing
   template <auto Target>
   using lfo_on = halp::enabled_when<
@@ -453,33 +497,62 @@ public:
         halp_meta(columns, 5)
         halp::item<&ins::play_mode, halp::label_as("Mode")> mode;
         halp::item<&ins::pressure> pressure;
-        // Glide slides between the notes of one voice: Mono and Legato
+        halp::item<&ins::bend_range, halp::label_as("Bend")> bend;
+        halp::item<&ins::voices> voices;
+        struct
+        {
+          halp_meta(layout, halp::layouts::container)
+          static constexpr auto condition() { return lined{}; }
+          halp::item<&ins::line_per_channel, halp::label_as("Line per channel")> line;
+        } line;
+
+        // How the notes connect: each control a cell of its own, greyed out
+        // in the modes it does not apply to
+        struct
+        {
+          halp_meta(layout, halp::layouts::container)
+          static constexpr auto condition() { return gliding{}; }
+          halp::item<&ins::glide, small_knob> glide;
+        } glide;
+        struct
+        {
+          halp_meta(layout, halp::layouts::container)
+          static constexpr auto condition() { return gliding{}; }
+          halp::item<&ins::glide_type, halp::label_as("Glide type")> type;
+        } glide_type;
+        struct
+        {
+          halp_meta(layout, halp::layouts::container)
+          static constexpr auto condition() { return prioritised{}; }
+          halp::item<&ins::note_priority, halp::label_as("Note priority")> priority;
+        } priority;
+        struct
+        {
+          halp_meta(layout, halp::layouts::container)
+          static constexpr auto condition() { return paired{}; }
+          halp::item<&ins::max_interval, halp::label_as("Max interval")> interval;
+        } interval;
+        struct
+        {
+          halp_meta(layout, halp::layouts::container)
+          static constexpr auto condition() { return paired{}; }
+          halp::item<&ins::chord_window, small_knob_as("Chord window")> window;
+        } window;
+
         struct
         {
           halp_meta(layout, halp::layouts::container)
           static constexpr auto condition()
           {
-            return halp::enabled_when<&ins::play_mode, PlayMode::Mono, PlayMode::Legato>{};
+            return halp::enabled_when<&ins::play_mode, PlayMode::PolyGlide>{};
           }
-          halp::item<&ins::glide, small_knob> glide;
-        } glide;
-        halp::item<&ins::bend_range, halp::label_as("Bend")> bend;
-        halp::item<&ins::voices> voices;
-
+          halp::item<&ins::glide_from, halp::label_as("Glide from")> from;
+        } from;
         halp::item<&ins::release, small_knob> release;
         halp::item<&ins::mute, small_knob> mute;
         // Not "Noise": the exciter has one
         halp::item<&ins::damper_noise, small_knob_as("Thump")> damper_noise;
         halp::item<&ins::spread, small_knob> spread;
-        struct
-        {
-          halp_meta(layout, halp::layouts::container)
-          static constexpr auto condition()
-          {
-            return halp::enabled_when<&ins::play_mode, PlayMode::Mono, PlayMode::Legato>{};
-          }
-          halp::item<&ins::glide_type, halp::label_as("Glide type")> type;
-        } glide_type;
       } play;
 
       // One row per LFO: what it moves, then how; the rest is greyed out
@@ -528,6 +601,6 @@ public:
 //! The controls a preset stores: every one, so that loading it leaves
 //! nothing of the previous preset behind (score sets only the controls a
 //! preset holds)
-inline constexpr int kPresetPorts = 63;
+inline constexpr int kPresetPorts = 68;
 static_assert(avnd::parameter_input_introspection<Cordito>::size == kPresetPorts);
 }
