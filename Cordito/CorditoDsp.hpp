@@ -500,8 +500,10 @@ private:
 
   //! What Exciter at 1 hears of each exciter (Pick, Finger, Hammer, Mallet,
   //! Burst, Bow, E-Bow): measured at middle C and the default controls, so
-  //! that a click peaks as high as the string it sets going. Struck, the
-  //! modes take a momentum per sample: it is heard as a force.
+  //! that it peaks as high as the string it sets going, a bow or an E-Bow
+  //! too. Struck, the modes take a momentum per sample: it is heard as a
+  //! force. The friction law's bow peaks at its attack, before the string
+  //! settles into its Helmholtz motion, STK's table at every slip.
   static double exciterGain(Engine e, Exciter x, double fs) noexcept
   {
     if(e == Engine::Struck)
@@ -509,10 +511,13 @@ private:
       constexpr std::array<double, kExciterCount> struck{11., 1., 11., 7.9, 13.8, 1., 1.};
       return struck[std::size_t(x)] * fs / 48000.;
     }
-    constexpr std::array<double, kExciterCount> waveguide{0.88, 0.91, 0.87, 0.87, 1.35, 1., 1.};
+    if(x == Exciter::Bow && e == Engine::Friction)
+      return 0.9;
+    constexpr std::array<double, kExciterCount> waveguide{0.88, 0.91, 0.87, 0.87, 1.35, 3., 5.8};
     return waveguide[std::size_t(x)];
   }
-  //! The rosin, as loud as the string it bows at the default controls
+  //! The rosin at Noise 1: as loud as the string it bows at the default
+  //! controls while the bow slides
   static constexpr double kBowHiss = 5.15;
   //! The rosin's lowpass, from 1.5 kHz (soft) to 7.5 kHz (hard), for this
   //! Hardness, and its gain, so that it is as loud at any rate
@@ -2301,7 +2306,10 @@ private:
     const bool ebow = v.exciter == Exciter::EBow;
 
     // Bow: speed, pressure and rosin
-    double vBow = 0., fn = 0., v0 = 0., drive = 0., slope = 0., offset = 0.;
+    double vBow = 0., fn = 0., v0 = 0., drive = 0., slope = 0., offset = 0., rosin = 0.;
+    // What the bow or the E-Bow gives the string, summed over the
+    // polarisations, and how much of the time the bow slides on it
+    double bowIn = 0., sliding = 0.;
     // Bow is STK's table, Friction the friction law
     const bool classic = v.engine == Engine::Bow;
     if(v.bowing)
@@ -2355,14 +2363,16 @@ private:
         // slides, from smooth to gritty
         v0 = vbFull * (0.4 - 0.3 * p.hardness);
       }
-      // The rosin, heard: as loud as the bow is fast and pressed, brighter
-      // as it is harder. An E-Bow touches nothing.
+      // The rosin, heard on the slip: louder as the bow is fast and pressed
+      // and as Noise rises, brighter as it is harder. An E-Bow touches
+      // nothing.
       if(heard && !ebow)
       {
         v.hissRng = v.hissRng * 1664525u + 1013904223u;
         const double white = double(v.hissRng >> 8) * (2. / 16777216.) - 1.;
         v.hissLp += hissCoef * (white - v.hissLp);
-        x += hissNorm * (0.03 + 0.22 * speed) * v.bowLevel * (0.3 + 0.7 * force) * v.hissLp;
+        rosin = hissNorm * p.noise * (0.03 + 0.22 * speed) * v.bowLevel * (0.3 + 0.7 * force)
+                * v.hissLp;
       }
     }
 
@@ -2412,13 +2422,20 @@ private:
           // Its grip fades as the bow lifts
           const double dv = vBow - vString;
           const double grip = v.held || v.sustained ? 1. : v.bowLevel;
-          newVel += grip * dv * bowTable(dv, slope, offset);
+          const double refl = bowTable(dv, slope, offset);
+          bowIn += grip * dv * refl;
+          newVel += grip * dv * refl;
+          // The table's reflection is at its top while the bow holds the
+          // string, falls as it lets it slide
+          sliding += 1. - refl / 0.98;
         }
         else
         {
           const double push = pol.friction.tick(vBow, vString, fn, v0);
           pol.bowRound += pol.roundA * (push - pol.bowRound);
+          bowIn += pol.bowRound;
           newVel += pol.bowRound;
+          sliding += pol.friction.slipping ? 1. : 0.;
         }
       }
       if(drive > 0.)
@@ -2436,7 +2453,9 @@ private:
         // Its driver is a magnet: it pulls harder than it lets go, which
         // gives the sustained tone even partials as well as odd ones
         const double sat = y / (1. + std::abs(y));
-        newVel += drive * agc * (sat + kEbowAsym * sat * sat);
+        const double pull = drive * agc * (sat + kEbowAsym * sat * sat);
+        bowIn += pull;
+        newVel += pull;
       }
 
       pol.neck.write(std::clamp(bridgeRefl + newVel, -8., 8.));
@@ -2445,6 +2464,11 @@ private:
     }
     if(npol == 1)
       out[1] = out[0];
+    // A bow is heard as what it does to the string: the slip once a period,
+    // a pitched buzz, and the rosin's noise while it slides (Chafe's pulsed
+    // noise), not a steady hiss
+    if(heard)
+      x += (bowIn + rosin * sliding) / npol;
 
     const double s = spreadSm;
     l = out[0] * (1. + s) * 0.5 + out[1] * (1. - s) * 0.5;
