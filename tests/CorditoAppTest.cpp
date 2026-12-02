@@ -46,7 +46,7 @@ namespace
 constexpr auto kUuid = "3c8e5f1a-9d27-4b6e-a0c4-7f2d18e95b36";
 
 // The preset format stores values by port index: this is the frozen order
-constexpr std::array<std::string_view, 64> kPorts{
+constexpr std::array<std::string_view, 69> kPorts{
     "Input",        "Exciter",      "Hardness",    "Position",   "Force",
     "Noise",        "Engine",       "Tune",        "Fine",       "Decay",
     "Brightness",   "Stiffness",    "Tension",     "Detune",     "Material",
@@ -61,7 +61,8 @@ constexpr std::array<std::string_view, 64> kPorts{
     "LFO 3 Target", "LFO 3 Shape",  "LFO 3 Period", "LFO 3 Depth", "LFO 3 Delay",
     "LFO 4 Target", "LFO 4 Shape",  "LFO 4 Period", "LFO 4 Depth", "LFO 4 Delay",
     "String Level", "Exciter Level", "Symp. Bend",
-    "Glide Type"};
+    "Glide Type",   "Note Priority", "Max Interval", "Chord Window", "Poly Glide From",
+    "Line per Channel"};
 
 //! A document saved before the ports from `first` on existed: the original
 //! saved, without them
@@ -216,7 +217,7 @@ TEST_CASE("Cordito: a document saved before Symp. Bend loads with it off", "[syn
   });
 }
 
-TEST_CASE("Cordito: a document saved before Glide Type keeps its mode and its glide",
+TEST_CASE("Cordito: a document saved before the voice modes keeps its mode and its glide",
           "[synthimi][cordito]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
@@ -233,14 +234,25 @@ TEST_CASE("Cordito: a document saved before Glide Type keeps its mode and its gl
       INFO("play mode " << int(mode));
       controlOf(*original, "Play Mode")->setValue(int(mode));
       controlOf(*original, "Glide")->setValue(ossia::vec2f{0.18f, 0.f});
-      // Moved, to see it come back to its default
+      // Moved, to see them come back to their defaults
       controlOf(*original, "Glide Type")->setValue(int(crd::GlideType::RateTone));
+      controlOf(*original, "Note Priority")->setValue(int(crd::NotePriority::Lowest));
+      controlOf(*original, "Max Interval")->setValue(3);
+      controlOf(*original, "Chord Window")->setValue(ossia::vec2f{0.05f, 0.f});
+      controlOf(*original, "Poly Glide From")->setValue(int(crd::GlideFrom::Last));
+      controlOf(*original, "Line per Channel")->setValue(true);
 
       auto loaded = savedWithout(ctx, *doc, *original, "Glide Type");
       const auto p = paramsOf(*loaded);
       CHECK(p.playMode == mode);
       CHECK(std::abs(p.glide - 0.18) < 1e-6);
+      const crd::Params defaults;
       CHECK(p.glideType == crd::GlideType::Exponential);
+      CHECK(p.notePriority == defaults.notePriority);
+      CHECK(p.maxInterval == defaults.maxInterval);
+      CHECK(p.chordWindow == defaults.chordWindow);
+      CHECK(p.glideFrom == defaults.glideFrom);
+      CHECK(p.linePerChannel == defaults.linePerChannel);
     }
   });
 }

@@ -658,13 +658,26 @@ TEST_CASE("Cordito: the enumerations keep their order", "[synthimi][cordito]")
       names(Body{})
       == V{"None", "Guitar", "Violin", "Cello", "Harp", "Gourd", "Soundboard", "Box",
            "Metal"});
-  CHECK(names(PlayMode{}) == V{"Poly", "Mono", "Legato"});
+  CHECK(
+      names(PlayMode{})
+      == V{"Poly", "Mono", "Legato", "MonoFingered", "LegatoFingered", "Duophonic",
+           "PolyGlide", "PolyLegato"});
+  // Deuterium's names, in its order
+  const decltype(Cordito::ins::play_mode)::range modes{};
+  CHECK(
+      V(std::begin(modes.values), std::end(modes.values))
+      == V{"Poly", "Mono", "Legato", "Mono fingered", "Legato fingered", "Duophonic",
+           "Poly glide", "Poly legato"});
   CHECK(names(GlideType{}) == V{"RateOctave", "RateTone", "Time", "Exponential"});
   const decltype(Cordito::ins::glide_type)::range types{};
   CHECK(
       V(std::begin(types.values), std::end(types.values))
       == V{"Constant rate (octave)", "Constant rate (tone)", "Constant time", "Exponential"});
   CHECK(types.init == GlideType::Exponential);
+  CHECK(names(NotePriority{}) == V{"Last", "Highest", "Lowest"});
+  CHECK(names(GlideFrom{}) == V{"Nearest", "Last"});
+  const decltype(Cordito::ins::glide_from)::range from{};
+  CHECK(V(std::begin(from.values), std::end(from.values)) == V{"Nearest note", "Last note"});
   CHECK(
       names(Pressure{}) == V{"Auto", "Force", "Brightness", "BowSpeed", "Mute", "Off"});
   CHECK(
@@ -2222,8 +2235,13 @@ TEST_CASE("Cordito: any port value, any MIDI: finite, bounded, no allocation", "
       in.exciter.value = Exciter(int(rng.next() % 8));
       in.symp_tuning.value = SympTuning(int(rng.next() % 14));
       in.body.value = Body(int(rng.next() % 10));
-      in.play_mode.value = PlayMode(int(rng.next() % 4));
+      in.play_mode.value = PlayMode(int(rng.next() % (kPlayModeCount + 1)));
       in.glide_type.value = GlideType(int(rng.next() % (kGlideTypeCount + 1)));
+      in.note_priority.value = NotePriority(int(rng.next() % (kNotePriorityCount + 1)));
+      in.glide_from.value = GlideFrom(int(rng.next() % (kGlideFromCount + 1)));
+      in.max_interval.value = int(rng.next() % 60) - 5;
+      in.line_per_channel.value = rng.next() % 2 == 0;
+      in.chord_window.value = wild(0., 0.1);
       in.pressure.value = Pressure(int(rng.next() % 7));
       in.modes.value = int(rng.next() % 80) - 10;
       in.symp_root.value = int(rng.next() % 100);
@@ -2919,11 +2937,15 @@ TEST_CASE("Cordito: Symp. Bend bends the lowest strings over the whole Bend Rang
 }
 
 // ---------------------------------------------------------------------------
-// Glide Type
+// The play modes, as Deuterium's
 // ---------------------------------------------------------------------------
 
 namespace
 {
+constexpr PlayMode kModes[]{
+    PlayMode::Poly,      PlayMode::Mono,      PlayMode::Legato,    PlayMode::MonoFingered,
+    PlayMode::LegatoFingered, PlayMode::Duophonic, PlayMode::PolyGlide, PlayMode::PolyLegato};
+
 //! A plucked string that rings long, so that its pitch can be followed as it
 //! slides
 Params ringing(PlayMode m, double glide = 0., GlideType t = GlideType::Time)
@@ -2944,6 +2966,41 @@ double pitchAt(const std::vector<double>& x, double fs, double t, double expecte
 {
   const auto w = slice(x, fs, t - 0.015, t + 0.015);
   return 69. + 12. * std::log2(estimateF0(w, fs, midiToHz(expected)) / 440.);
+}
+
+//! The voice that plays a key, if one does
+const Voice* playing(const Rig& rig, int note, int ch = 0)
+{
+  for(int i = 0; i < kMaxVoices; i++)
+  {
+    const auto& v = rig.s->voice(i);
+    if(v.state == Voice::State::Active && v.note == note && v.channel == ch)
+      return &v;
+  }
+  return nullptr;
+}
+
+//! The notes the voices sound, not fading out, in order
+std::vector<int> notesOf(const Rig& rig)
+{
+  std::vector<int> n;
+  for(int i = 0; i < kMaxVoices; i++)
+    if(const auto& v = rig.s->voice(i); v.state == Voice::State::Active)
+      n.push_back(v.note);
+  std::sort(n.begin(), n.end());
+  return n;
+}
+
+std::vector<double> minus(std::vector<double> a, const std::vector<double>& b)
+{
+  for(std::size_t i = 0; i < a.size(); i++)
+    a[i] -= b[i];
+  return a;
+}
+
+void pedal(Rig& rig, bool down, const Params& p, int ch = 0)
+{
+  rig.send((unsigned char)(0xB0 | ch), 64, down ? 127 : 0, p);
 }
 }
 
@@ -2986,13 +3043,529 @@ TEST_CASE("Cordito: Glide Type is what the Glide time means, heard on the string
   }
 }
 
-TEST_CASE("Cordito: Legato slides of every Glide Type do not click", "[synthimi][cordito]")
+TEST_CASE("Cordito: Legato slides the ringing string, Mono strikes it again",
+          "[synthimi][cordito]")
+{
+  // The same phrase in each mode of the Mono family, and in Legato as the
+  // reference: up to the second key they are the same string, after it what
+  // differs is the excitation
+  auto phrase = [](PlayMode m, std::vector<double>* before, std::int64_t* age) {
+    const Params p = ringing(m, 0.1);
+    Rig rig;
+    rig.on(48, 100, p);
+    auto b = rig.run(0.5, p);
+    if(before)
+      *before = b;
+    rig.on(55, 100, p);
+    auto x = rig.run(0.3, p);
+    CHECK(rig.s->activeVoices() == 1);
+    *age = rig.s->voice(0).age;
+    return x;
+  };
+  std::vector<double> before;
+  std::int64_t legatoAge{};
+  const auto legato = phrase(PlayMode::Legato, &before, &legatoAge);
+  const double ringingLevel = rms(before, 48000., 0.48, 0.5);
+  // No new attack: the level goes on as it was
+  CHECK(rms(legato, 48000., 0.0, 0.02) < 1.15 * ringingLevel);
+  CHECK(legatoAge > std::int64_t(0.79 * 48000.));
+
+  for(PlayMode m : {PlayMode::Mono, PlayMode::MonoFingered, PlayMode::LegatoFingered})
+  {
+    INFO("play mode " << int(m));
+    std::int64_t age{};
+    const auto x = phrase(m, nullptr, &age);
+    const double struck = rms(minus(x, legato), 48000., 0.0, 0.02);
+    if(m == PlayMode::LegatoFingered)
+    {
+      // Struck while 48 is held: as Legato
+      CHECK(struck < 1e-9);
+      CHECK(age == legatoAge);
+    }
+    else
+    {
+      CHECK(struck > 0.3 * ringingLevel);
+      CHECK(age < std::int64_t(0.31 * 48000.));
+    }
+  }
+}
+
+TEST_CASE("Cordito: the fingered modes only glide into a key struck while another is held",
+          "[synthimi][cordito]")
+{
+  for(PlayMode m :
+      {PlayMode::Mono, PlayMode::Legato, PlayMode::MonoFingered, PlayMode::LegatoFingered})
+  {
+    const bool fingered = m == PlayMode::MonoFingered || m == PlayMode::LegatoFingered;
+    INFO("play mode " << int(m));
+    const Params p = ringing(m, 0.4);
+    {
+      // Detached: 48 let go, still ringing, before 55
+      Rig rig;
+      rig.on(48, 100, p);
+      rig.run(0.3, p);
+      rig.off(48, p);
+      rig.run(0.05, p);
+      rig.on(55, 100, p);
+      const auto x = rig.run(0.3, p);
+      const double expected = fingered ? 55. : 49.75;
+      const double heard = pitchAt(x, rig.fs, 0.1, expected);
+      INFO("detached: " << heard);
+      CHECK(std::abs(heard - expected) < 0.3);
+    }
+    {
+      // Connected: 48 held
+      Rig rig;
+      rig.on(48, 100, p);
+      rig.run(0.3, p);
+      rig.on(55, 100, p);
+      const auto x = rig.run(0.3, p);
+      const double heard = pitchAt(x, rig.fs, 0.1, 49.75);
+      INFO("connected: " << heard);
+      CHECK(std::abs(heard - 49.75) < 0.3);
+    }
+  }
+}
+
+TEST_CASE("Cordito: Note Priority picks the key a Mono line plays", "[synthimi][cordito]")
+{
+  struct Step
+  {
+    bool on;
+    int note;
+    int last, highest, lowest;
+  };
+  // Each step, then the note each priority plays after it
+  const Step steps[]{
+      {true, 60, 60, 60, 60},  {true, 55, 55, 60, 55}, {true, 64, 64, 64, 55},
+      {false, 64, 55, 60, 55}, {false, 55, 60, 60, 60}};
+  for(PlayMode m : {PlayMode::Mono, PlayMode::Legato, PlayMode::MonoFingered,
+                    PlayMode::LegatoFingered})
+    for(NotePriority prio : {NotePriority::Last, NotePriority::Highest, NotePriority::Lowest})
+    {
+      INFO("play mode " << int(m) << ", priority " << int(prio));
+      Params p = ringing(m);
+      p.notePriority = prio;
+      Rig rig;
+      for(const auto& s : steps)
+      {
+        if(s.on)
+          rig.on(s.note, 100, p);
+        else
+          rig.off(s.note, p);
+        const int expected = prio == NotePriority::Last      ? s.last
+                             : prio == NotePriority::Highest ? s.highest
+                                                             : s.lowest;
+        const auto x = rig.run(0.2, p);
+        INFO((s.on ? "on " : "off ") << s.note);
+        CHECK(notesOf(rig) == std::vector<int>{expected});
+        CHECK(std::abs(pitchAt(x, rig.fs, 0.15, expected) - expected) < 0.1);
+      }
+    }
+}
+
+TEST_CASE("Cordito: Duophonic plays the lowest and the highest key, each legato",
+          "[synthimi][cordito]")
+{
+  const Params p = ringing(PlayMode::Duophonic, 0.1);
+  Rig rig;
+  auto ageOf = [&](int note) {
+    const Voice* v = playing(rig, note);
+    REQUIRE(v);
+    return v->age;
+  };
+  rig.on(48, 100, p);
+  rig.run(0.2, p);
+  // One key: one string, the low line's
+  CHECK(notesOf(rig) == std::vector<int>{48});
+  rig.on(55, 100, p);
+  rig.run(0.2, p);
+  CHECK(notesOf(rig) == std::vector<int>{48, 55});
+  const auto low = ageOf(48), high = ageOf(55);
+
+  // A key in between changes nothing
+  rig.on(52, 100, p);
+  rig.run(0.1, p);
+  CHECK(notesOf(rig) == std::vector<int>{48, 55});
+
+  // A higher key: the high string slides up to it, without a new attack
+  rig.on(60, 100, p);
+  const auto x = rig.run(0.3, p);
+  CHECK(notesOf(rig) == std::vector<int>{48, 60});
+  CHECK(ageOf(60) > high + std::int64_t(0.39 * rig.fs));
+  CHECK(ageOf(48) > low + std::int64_t(0.39 * rig.fs));
+  CHECK(std::abs(playing(rig, 60)->pitch - 60.) < 1e-9);
+
+  // The lowest let go: the low string slides to the lowest still held
+  rig.off(48, p);
+  rig.run(0.3, p);
+  CHECK(notesOf(rig) == std::vector<int>{52, 60});
+  CHECK(ageOf(52) > low + std::int64_t(0.69 * rig.fs));
+
+  // The highest let go: the high string goes to 55
+  rig.off(60, p);
+  rig.run(0.3, p);
+  CHECK(notesOf(rig) == std::vector<int>{52, 55});
+
+  // Down to one key: the string of the other side is let go
+  rig.off(52, p);
+  rig.run(0.05, p);
+  const Voice* left = playing(rig, 55);
+  REQUIRE(left);
+  CHECK(left->held);
+  int held = 0;
+  for(int i = 0; i < kMaxVoices; i++)
+    held += rig.s->voice(i).state == Voice::State::Active && rig.s->voice(i).held;
+  CHECK(held == 1);
+
+  rig.off(55, p);
+  rig.run(2., p);
+  CHECK(rig.s->activeVoices() == 0);
+  (void)x;
+}
+
+TEST_CASE("Cordito: Poly glide starts a note at the pitch of the nearest one, heard alone",
+          "[synthimi][cordito]")
+{
+  // The same phrase with and without the new note: the difference is the
+  // new string, whose pitch is followed as it glides
+  const Params p = ringing(PlayMode::PolyGlide, 0.4);
+  Rig with, without;
+  for(Rig* r : {&with, &without})
+  {
+    r->on(48, 100, p);
+    r->run(0.5, p);
+  }
+  with.on(55, 100, p);
+  const auto x = with.run(0.6, p);
+  const auto y = without.run(0.6, p);
+  CHECK(with.s->activeVoices() == 2);
+  CHECK(with.s->preLimiterPeak < 0.97);
+  const auto alone = minus(x, y);
+  for(auto [t, expected] : {std::pair{0.1, 49.75}, {0.2, 51.5}, {0.3, 53.25}, {0.5, 55.}})
+  {
+    const double heard = pitchAt(alone, with.fs, t, expected);
+    INFO("at " << t << " s: " << heard);
+    CHECK(std::abs(heard - expected) < 0.3);
+  }
+  // The note it glided from stays where it was
+  CHECK(std::abs(pitchAt(y, with.fs, 0.3, 48.) - 48.) < 0.05);
+}
+
+TEST_CASE("Cordito: Poly glide pairs a chord by pitch, within Max Interval", "[synthimi][cordito]")
+{
+  SECTION("A chord glides from the chord before, note by note in pitch order")
+  {
+    Params p = ringing(PlayMode::PolyGlide, 0.4);
+    p.chordWindow = 0.03;
+    Rig rig;
+    rig.on(48, 100, p);
+    rig.on(60, 100, p);
+    rig.run(0.5, p);
+    rig.on(62, 100, p);
+    rig.on(50, 100, p);
+    // They wait for the window to close
+    rig.run(0.01, p);
+    CHECK(notesOf(rig) == std::vector<int>{48, 60});
+    rig.run(0.03, p);
+    CHECK(notesOf(rig) == std::vector<int>{48, 50, 60, 62});
+    // 10 ms into their glides of 2 semitones in 0.4 s
+    CHECK(std::abs(playing(rig, 50)->pitch - 48.05) < 0.02);
+    CHECK(std::abs(playing(rig, 62)->pitch - 60.05) < 0.02);
+  }
+  SECTION("Further than Max Interval, a note starts at its own pitch")
+  {
+    for(int interval : {12, 24})
+    {
+      Params p = ringing(PlayMode::PolyGlide, 0.4);
+      p.maxInterval = interval;
+      Rig rig;
+      rig.on(48, 100, p);
+      rig.run(0.5, p);
+      rig.on(70, 100, p);
+      const Voice* v = playing(rig, 70);
+      REQUIRE(v);
+      INFO("max interval " << interval);
+      if(interval == 12)
+        CHECK(v->pitch == 70.);
+      else
+        CHECK(v->pitch < 49.);
+    }
+  }
+  SECTION("Poly Glide From: the nearest note sounding or the last one played")
+  {
+    for(GlideFrom from : {GlideFrom::Nearest, GlideFrom::Last})
+    {
+      Params p = ringing(PlayMode::PolyGlide, 0.4);
+      p.glideFrom = from;
+      Rig rig;
+      rig.on(60, 100, p);
+      rig.run(0.5, p);
+      rig.on(48, 100, p);
+      rig.run(0.5, p);
+      rig.on(58, 100, p);
+      const Voice* v = playing(rig, 58);
+      REQUIRE(v);
+      INFO("from " << int(from));
+      // Its first control period of gliding already done
+      CHECK(std::abs(v->pitch - (from == GlideFrom::Nearest ? 60. : 48.)) < 0.1);
+    }
+  }
+  SECTION("Notes of one chord played at once are not paired with each other")
+  {
+    const Params p = ringing(PlayMode::PolyGlide, 0.4);
+    Rig rig;
+    rig.on(48, 100, p);
+    rig.on(52, 100, p);
+    rig.on(55, 100, p);
+    CHECK(playing(rig, 48)->pitch == 48.);
+    CHECK(playing(rig, 52)->pitch == 52.);
+    CHECK(playing(rig, 55)->pitch == 55.);
+  }
+}
+
+TEST_CASE("Cordito: Poly legato moves a held string to the new note", "[synthimi][cordito]")
+{
+  SECTION("The string slides on without a new attack; a note too far starts its own")
+  {
+    const Params p = ringing(PlayMode::PolyLegato, 0.1);
+    Rig rig;
+    rig.on(48, 100, p);
+    const auto before = rig.run(0.5, p);
+    rig.on(50, 100, p);
+    const auto x = rig.run(0.3, p);
+    CHECK(notesOf(rig) == std::vector<int>{50});
+    CHECK(rig.s->voice(0).age > std::int64_t(0.79 * rig.fs));
+    CHECK(rms(x, rig.fs, 0., 0.02) < 1.15 * rms(before, rig.fs, 0.48, 0.5));
+    CHECK(std::abs(pitchAt(x, rig.fs, 0.25, 50.) - 50.) < 0.05);
+    // 48's note-off is not for the string that plays 50 now
+    rig.off(48, p);
+    CHECK(rig.s->voice(0).held);
+    rig.on(70, 100, p);
+    CHECK(notesOf(rig) == std::vector<int>{50, 70});
+    rig.off(50, p);
+    rig.off(70, p);
+    rig.run(2., p);
+    CHECK(rig.s->activeVoices() == 0);
+  }
+  SECTION("A chord continues the chord held, once its window closes")
+  {
+    Params p = ringing(PlayMode::PolyLegato, 0.1);
+    p.chordWindow = 0.03;
+    Rig rig;
+    rig.on(48, 100, p);
+    rig.on(55, 100, p);
+    rig.run(0.5, p);
+    rig.on(57, 100, p);
+    rig.on(50, 100, p);
+    rig.run(0.01, p);
+    CHECK(notesOf(rig) == std::vector<int>{48, 55});
+    rig.run(0.03, p);
+    CHECK(notesOf(rig) == std::vector<int>{50, 57});
+    CHECK(rig.s->voice(0).age > std::int64_t(0.4 * rig.fs));
+    CHECK(rig.s->voice(1).age > std::int64_t(0.4 * rig.fs));
+  }
+  SECTION("A key let go while the chord gathers is what the chord continues")
+  {
+    Params p = ringing(PlayMode::PolyLegato, 0.1);
+    p.chordWindow = 0.03;
+    Rig rig;
+    rig.on(48, 100, p);
+    rig.run(0.5, p);
+    rig.on(50, 100, p);
+    rig.off(48, p);
+    rig.run(0.05, p);
+    CHECK(notesOf(rig) == std::vector<int>{50});
+    CHECK(rig.s->voice(0).held);
+    CHECK(rig.s->voice(0).age > std::int64_t(0.5 * rig.fs));
+    // And a key let go that no note took over is released then
+    rig.on(70, 100, p);
+    rig.off(50, p);
+    rig.run(0.05, p);
+    const Voice* v = playing(rig, 70);
+    REQUIRE(v);
+    CHECK(v->held);
+    for(int i = 0; i < kMaxVoices; i++)
+      if(const auto& w = rig.s->voice(i); w.state == Voice::State::Active && w.note != 70)
+        CHECK(!w.held);
+  }
+}
+
+TEST_CASE("Cordito: Line per Channel gives each MIDI channel its own line", "[synthimi][cordito]")
+{
+  for(bool perChannel : {false, true})
+  {
+    INFO("line per channel " << perChannel);
+    SECTION("Mono")
+    {
+      Params p = ringing(PlayMode::Mono);
+      p.linePerChannel = perChannel;
+      Rig rig;
+      rig.on(48, 100, p, 1);
+      rig.on(55, 100, p, 2);
+      rig.run(0.1, p);
+      if(perChannel)
+      {
+        CHECK(notesOf(rig) == std::vector<int>{48, 55});
+        rig.on(52, 100, p, 1);
+        rig.run(0.1, p);
+        CHECK(notesOf(rig) == std::vector<int>{52, 55});
+        CHECK(playing(rig, 52, 1));
+        CHECK(playing(rig, 55, 2));
+        // A note-off on channel 1 goes back to channel 1's keys only
+        rig.off(52, p, 1);
+        rig.run(0.1, p);
+        CHECK(notesOf(rig) == std::vector<int>{48, 55});
+      }
+      else
+        CHECK(notesOf(rig) == std::vector<int>{55});
+    }
+    SECTION("Legato, each channel bent by its own wheel")
+    {
+      Params p = ringing(PlayMode::Legato, 0.05);
+      p.linePerChannel = perChannel;
+      p.bendRange = 12.;
+      Rig rig;
+      rig.on(57, 100, p, 1);
+      rig.on(64, 100, p, 2);
+      wheel(rig, 1., p, 2);
+      rig.run(0.2, p);
+      if(perChannel)
+      {
+        CHECK(notesOf(rig) == std::vector<int>{57, 64});
+        CHECK(playing(rig, 57, 1)->age > std::int64_t(0.19 * rig.fs));
+      }
+      else
+        CHECK(notesOf(rig) == std::vector<int>{64});
+    }
+    SECTION("Duophonic")
+    {
+      Params p = ringing(PlayMode::Duophonic);
+      p.linePerChannel = perChannel;
+      Rig rig;
+      rig.on(48, 100, p, 1);
+      rig.on(55, 100, p, 1);
+      rig.on(60, 100, p, 2);
+      rig.run(0.1, p);
+      CHECK(notesOf(rig) == (perChannel ? std::vector<int>{48, 55, 60} : std::vector<int>{48, 60}));
+    }
+    SECTION("Poly legato pairs within each channel")
+    {
+      Params p = ringing(PlayMode::PolyLegato);
+      p.linePerChannel = perChannel;
+      Rig rig;
+      rig.on(48, 100, p, 1);
+      rig.run(0.1, p);
+      rig.on(50, 100, p, 2);
+      rig.run(0.1, p);
+      CHECK(notesOf(rig) == (perChannel ? std::vector<int>{48, 50} : std::vector<int>{50}));
+    }
+  }
+}
+
+TEST_CASE("Cordito: the sustain pedal holds the strings in every play mode",
+          "[synthimi][cordito]")
+{
+  for(PlayMode m : kModes)
+  {
+    INFO("play mode " << int(m));
+    Params p = ringing(m, 0.05);
+    p.release = 0.05;
+    Rig rig;
+    pedal(rig, true, p);
+    rig.on(48, 100, p);
+    rig.run(0.1, p);
+    rig.off(48, p);
+    rig.on(55, 100, p);
+    rig.run(0.1, p);
+    rig.off(55, p);
+    rig.on(52, 100, p);
+    rig.off(52, p);
+    auto x = rig.run(0.5, p);
+    // Every key is up: what sounds is held by the pedal alone
+    CHECK(rms(x, rig.fs, 0.4, 0.5) > 1e-3);
+    for(int i = 0; i < kMaxVoices; i++)
+      if(const auto& v = rig.s->voice(i); v.state == Voice::State::Active && v.held)
+        CHECK(v.sustained);
+    // A key down when the pedal goes up sounds on
+    rig.on(60, 100, p);
+    rig.run(0.05, p);
+    pedal(rig, false, p);
+    rig.run(1., p);
+    CHECK(notesOf(rig) == std::vector<int>{60});
+    rig.off(60, p);
+    x = rig.run(1., p);
+    CHECK(rig.s->activeVoices() == 0);
+    CHECK(rms(x, rig.fs, 0.9, 1.) < 1e-6);
+  }
+}
+
+TEST_CASE("Cordito: all sound off, reset all controllers and all notes off in every play mode",
+          "[synthimi][cordito]")
+{
+  for(PlayMode m : kModes)
+    for(double window : {0., 0.05})
+    {
+      INFO("play mode " << int(m) << ", chord window " << window);
+      Params p = ringing(m, 0.05);
+      p.release = 0.05;
+      p.chordWindow = window;
+      SECTION("All notes off")
+      {
+        Rig rig;
+        for(int n : {48, 55, 60})
+          rig.on(n, 100, p);
+        rig.run(0.2, p);
+        rig.send(0xB0, 123, 0, p);
+        rig.run(1., p);
+        CHECK(rig.s->activeVoices() == 0);
+        // Their note-offs after it change nothing, a new note plays
+        for(int n : {48, 55, 60})
+          rig.off(n, p);
+        rig.on(50, 100, p);
+        rig.run(0.1, p);
+        CHECK(notesOf(rig) == std::vector<int>{50});
+      }
+      SECTION("All sound off, notes waiting for their chord included")
+      {
+        Rig rig;
+        rig.on(48, 100, p);
+        rig.on(55, 100, p);
+        rig.run(0.2, p);
+        rig.on(60, 100, p);
+        rig.send(0xB0, 120, 0, p);
+        rig.run(0.2, p);
+        CHECK(rig.s->activeVoices() == 0);
+        for(int n : {48, 55, 60})
+          rig.off(n, p);
+        rig.run(0.1, p);
+        CHECK(rig.s->activeVoices() == 0);
+        rig.on(50, 100, p);
+        rig.run(0.1, p);
+        CHECK(notesOf(rig) == std::vector<int>{50});
+      }
+      SECTION("Reset all controllers lifts the pedal")
+      {
+        Rig rig;
+        pedal(rig, true, p);
+        rig.on(48, 100, p);
+        rig.run(0.1, p);
+        rig.off(48, p);
+        rig.run(0.1, p);
+        rig.send(0xB0, 121, 0, p);
+        rig.run(1., p);
+        CHECK(rig.s->activeVoices() == 0);
+      }
+    }
+}
+
+TEST_CASE("Cordito: slides and glides of every play mode do not click", "[synthimi][cordito]")
 {
   // Downwards: the string sounds lower while it slides than before, the
   // second difference of a smooth slide stays below that of the note before
   for(GlideType type :
       {GlideType::RateOctave, GlideType::RateTone, GlideType::Time, GlideType::Exponential})
-    for(PlayMode m : {PlayMode::Legato})
+    for(PlayMode m : {PlayMode::Legato, PlayMode::Duophonic, PlayMode::PolyLegato})
       // At 0 the string takes its new length within one control period: a
       // jump, not a slide
       for(double glide : {0.05, 0.3})
@@ -3001,15 +3574,77 @@ TEST_CASE("Cordito: Legato slides of every Glide Type do not click", "[synthimi]
         Params p = ringing(m, glide, type);
         Rig rig;
         auto none = [](int) {};
-        rig.on(60, 100, p);
-        rig.run(0.5, p);
-        const double steady = roughness(rig, p, 0.2, none);
-        const double slide = roughness(rig, p, 0.4, [&](int i) {
-          if(i == 0)
-            rig.on(53, 100, p);
-        });
-        CHECK(slide < 1.2 * steady);
+        if(m == PlayMode::Duophonic)
+        {
+          // The high line slides from 67 down to 60
+          rig.on(48, 100, p);
+          rig.on(60, 100, p);
+          rig.on(67, 100, p);
+          rig.run(0.5, p);
+          const double steady = roughness(rig, p, 0.2, none);
+          const double slide = roughness(rig, p, 0.4, [&](int i) {
+            if(i == 0)
+              rig.off(67, p);
+          });
+          CHECK(slide < 1.2 * steady);
+        }
+        else
+        {
+          rig.on(60, 100, p);
+          rig.run(0.5, p);
+          const double steady = roughness(rig, p, 0.2, none);
+          const double slide = roughness(rig, p, 0.4, [&](int i) {
+            if(i == 0)
+              rig.on(53, 100, p);
+          });
+          CHECK(slide < 1.2 * steady);
+        }
       }
+}
+
+TEST_CASE("Cordito: the play modes allocate nothing, whatever is played", "[synthimi][cordito]")
+{
+  Rng rng;
+  for(PlayMode m : kModes)
+    for(bool perChannel : {false, true})
+    {
+      Params p = ringing(m, 0.05);
+      p.chordWindow = 0.01;
+      p.linePerChannel = perChannel;
+      p.release = 0.05;
+      Rig rig;
+      std::vector<double> l(64), r(64);
+      g_allocs = 0;
+      g_watch = true;
+      for(int block = 0; block < 400; block++)
+      {
+        // Chords far larger than the voices, every channel, the pedal
+        for(int i = 0; i < int(rng.next() % 12); i++)
+        {
+          const auto ch = (unsigned char)(rng.next() % 3);
+          const auto note = (unsigned char)(30 + rng.next() % 60);
+          switch(rng.next() % 5)
+          {
+            case 0:
+            case 1:
+              rig.send((unsigned char)(0x90 | ch), note, 100, p);
+              break;
+            case 2:
+            case 3:
+              rig.send((unsigned char)(0x80 | ch), note, 0, p);
+              break;
+            default:
+              rig.send((unsigned char)(0xB0 | ch), 64, (unsigned char)(rng.next() % 2 * 127), p);
+              break;
+          }
+        }
+        rig.s->render(p, l.data(), r.data(), 64);
+      }
+      g_watch = false;
+      INFO("play mode " << int(m) << ", line per channel " << perChannel);
+      CHECK(g_allocs == 0);
+      CHECK(allFinite(l));
+    }
 }
 
 namespace
