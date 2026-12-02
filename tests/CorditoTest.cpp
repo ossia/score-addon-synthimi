@@ -897,8 +897,7 @@ TEST_CASE("Cordito: Exciter is the excitation heard alone", "[synthimi][cordito]
       return l;
     };
     const auto str = play(p, 1., 0.), exc = play(p, 0., 1.), sum = play(p, 1., 1.);
-    // Heard as loud as the string it sets going, at middle C: by their
-    // peaks, or a bow's rosin by its level while it bows
+    // Peaks as high as the string it sets going, at middle C, a bow too
     const auto peak = [](const std::vector<double>& x) {
       double m = 0.;
       for(double y : x)
@@ -906,9 +905,20 @@ TEST_CASE("Cordito: Exciter is the excitation heard alone", "[synthimi][cordito]
       return m;
     };
     const double fs = 48000.;
-    const double db = bowed(e) ? 20. * std::log10(rms(exc, fs, 0.2, 1.) / rms(str, fs, 0.2, 1.))
-                               : 20. * std::log10(peak(exc) / peak(str));
+    const double db = 20. * std::log10(peak(exc) / peak(str));
+    INFO("excitation " << db << " dB from the string at its peak");
     CHECK(std::abs(db) < 2.);
+    if(bowed(e))
+    {
+      // A bow's excitation is its stick-slip, once a period, with the rosin
+      // on the slip: heard alone it has the note's period, under the string.
+      // The rosin alone, white noise as loud as the string, was 20 dB louder
+      // than any other exciter heard alone and had no pitch (periodicity 0).
+      const double ratio = rms(exc, fs, 0.2, 1.) / rms(str, fs, 0.2, 1.);
+      INFO("excitation " << 20. * std::log10(ratio) << " dB from the string, by level");
+      CHECK(ratio < 0.7);
+      CHECK(periodicity(slice(exc, fs, 0.5, 1.), fs, midiToHz(60)) > 0.5);
+    }
     // A pluck or a strike is a click, gone long before the string is; the
     // rosin goes with the bow
     CHECK(rms(exc, fs, 2., 2.5) < 1e-6);
