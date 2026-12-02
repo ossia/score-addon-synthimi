@@ -132,6 +132,16 @@ enum class PlayMode : int
   Legato
 };
 
+//! What Glide is: the time of an octave, of a whole tone, of any glide, or
+//! of an exponential lag (95 % of the way after Glide)
+enum class GlideType : int
+{
+  RateOctave = 0,
+  RateTone,
+  Time,
+  Exponential
+};
+
 //! Where channel pressure, polyphonic aftertouch and MPE pressure go
 enum class Pressure : int
 {
@@ -175,6 +185,7 @@ inline constexpr int kExciterCount = 7;
 inline constexpr int kSympTuningCount = 13;
 inline constexpr int kBodyCount = 9;
 inline constexpr int kPlayModeCount = 3;
+inline constexpr int kGlideTypeCount = 4;
 inline constexpr int kPressureCount = 6;
 inline constexpr int kLfoTargetCount = 9;
 inline constexpr int kLfoShapeCount = 6;
@@ -271,6 +282,8 @@ struct Params
 
   PlayMode playMode = PlayMode::Poly;
   double glide = 0.;     // seconds
+  //! Exponential: what Glide was before it had a type
+  GlideType glideType = GlideType::Exponential;
   double bendRange = 2.; // semitones
   double velForce = 0.7;
   Pressure pressure = Pressure::Auto;
@@ -326,6 +339,7 @@ struct Params
     couplingDetune = sane(couplingDetune, 0., 1., 1.);
     playMode = saneEnum(playMode, kPlayModeCount);
     glide = sane(glide, 0., 2., 0.);
+    glideType = saneEnum(glideType, kGlideTypeCount);
     bendRange = sane(bendRange, 0., kMaxBendRange, 2.);
     velForce = sane(velForce, 0., 1., 0.7);
     pressure = saneEnum(pressure, kPressureCount);
