@@ -305,6 +305,7 @@ if(SCORE_TESTING AND TARGET Catch2::Catch2WithMain AND NOT SCORE_FAST_DEV_BUILD)
     "${OSSIA_3RDPARTY_FOLDER}/kfr/include")
   target_link_libraries(score_addon_synthimi_mode_test PRIVATE
     Catch2::Catch2WithMain score_plugin_avnd gamma dspfilters r8brain)
+  set_target_properties(score_addon_synthimi_mode_test PROPERTIES UNITY_BUILD OFF)
   add_test(NAME score_addon_synthimi_mode_test COMMAND score_addon_synthimi_mode_test)
 
   # Kabang / Minibang pitch modulation: pure math, no sampler around it.
@@ -334,6 +335,7 @@ if(SCORE_TESTING AND TARGET Catch2::Catch2WithMain AND NOT SCORE_FAST_DEV_BUILD)
     target_include_directories(score_addon_synthimi_minibang_no_sample_test PRIVATE
       "${OSSIA_3RDPARTY_FOLDER}/rubberband/rubberband")
   endif()
+  set_target_properties(score_addon_synthimi_minibang_no_sample_test PROPERTIES UNITY_BUILD OFF)
   add_test(NAME score_addon_synthimi_minibang_no_sample_test
     COMMAND score_addon_synthimi_minibang_no_sample_test)
 
@@ -345,6 +347,7 @@ if(SCORE_TESTING AND TARGET Catch2::Catch2WithMain AND NOT SCORE_FAST_DEV_BUILD)
     "${OSSIA_3RDPARTY_FOLDER}/kfr/include")
   target_link_libraries(score_addon_synthimi_fomo_envelope_test PRIVATE
     Catch2::Catch2WithMain score_plugin_avnd)
+  set_target_properties(score_addon_synthimi_fomo_envelope_test PROPERTIES UNITY_BUILD OFF)
   add_test(NAME score_addon_synthimi_fomo_envelope_test
     COMMAND score_addon_synthimi_fomo_envelope_test)
 
@@ -420,6 +423,7 @@ if(SCORE_TESTING AND TARGET Catch2::Catch2WithMain AND NOT SCORE_FAST_DEV_BUILD)
       "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(score_addon_synthimi_kaboom_play_test PRIVATE
       Catch2::Catch2WithMain score_plugin_avnd)
+    set_target_properties(score_addon_synthimi_kaboom_play_test PROPERTIES UNITY_BUILD OFF)
     add_test(NAME score_addon_synthimi_kaboom_play_test
       COMMAND score_addon_synthimi_kaboom_play_test)
   endif()
