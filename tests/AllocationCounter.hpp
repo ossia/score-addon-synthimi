@@ -10,6 +10,10 @@
 #include <cstdlib>
 #include <new>
 
+#if defined(_WIN32)
+#include <malloc.h>
+#endif
+
 namespace
 {
 std::atomic<bool> g_watch{false};
@@ -72,9 +76,20 @@ inline void* counted(std::size_t n, std::align_val_t a) noexcept
   n = n ? n : 1;
 #if defined(__GLIBC__)
   return __libc_memalign(align, n);
+#elif defined(_WIN32)
+  return _aligned_malloc(n, align);
 #else
   // aligned_alloc wants a multiple of the alignment
   return std::aligned_alloc(align, (n + align - 1) / align * align);
+#endif
+}
+
+inline void releaseAligned(void* p) noexcept
+{
+#if defined(_WIN32)
+  _aligned_free(p);
+#else
+  std::free(p);
 #endif
 }
 }
@@ -138,19 +153,19 @@ void operator delete[](void* p, std::size_t) noexcept
 }
 void operator delete(void* p, std::align_val_t) noexcept
 {
-  std::free(p);
+  releaseAligned(p);
 }
 void operator delete[](void* p, std::align_val_t) noexcept
 {
-  std::free(p);
+  releaseAligned(p);
 }
 void operator delete(void* p, std::size_t, std::align_val_t) noexcept
 {
-  std::free(p);
+  releaseAligned(p);
 }
 void operator delete[](void* p, std::size_t, std::align_val_t) noexcept
 {
-  std::free(p);
+  releaseAligned(p);
 }
 void operator delete(void* p, const std::nothrow_t&) noexcept
 {
@@ -162,9 +177,9 @@ void operator delete[](void* p, const std::nothrow_t&) noexcept
 }
 void operator delete(void* p, std::align_val_t, const std::nothrow_t&) noexcept
 {
-  std::free(p);
+  releaseAligned(p);
 }
 void operator delete[](void* p, std::align_val_t, const std::nothrow_t&) noexcept
 {
-  std::free(p);
+  releaseAligned(p);
 }
