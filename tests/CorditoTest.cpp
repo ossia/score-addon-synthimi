@@ -2262,7 +2262,7 @@ TEST_CASE("Cordito: any port value, any MIDI: finite, bounded, no allocation", "
   // The probe itself sees allocations
   g_allocs = 0;
   g_watch = true;
-  delete new int{};
+  ::operator delete(::operator new(sizeof(int)));
   g_watch = false;
   REQUIRE(g_allocs == 1);
 
