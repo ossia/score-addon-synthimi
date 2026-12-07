@@ -51,6 +51,15 @@ inline constexpr int kMatrixOps = 4;
 inline constexpr int kMatrixCols = kMatrixOps + 1;  // + output level column
 inline constexpr int kMatrixSize = kMatrixOps * kMatrixCols;
 
+//! Classic two-operator starting point: OP2 modulates OP1, OP1 is the
+//! carrier. Cells are normalised, so 0.35 maps to an index of about 2.
+inline constexpr std::array<float, kMatrixSize> kDefaultMatrixCells = [] {
+  std::array<float, kMatrixSize> m{};
+  m[std::size_t(0 * kMatrixCols + 1)] = 0.35f;
+  m[std::size_t(0 * kMatrixCols + kMatrixOps)] = 1.f;
+  return m;
+}();
+
 inline constexpr float kMaxIndex = 16.f;     // FM index ceiling, in radians
 inline constexpr float kLevelRangeDb = 48.f; // output level taper
 
@@ -137,7 +146,8 @@ struct ModMatrixWidget
 
   // ---- state ----------------------------------------------------------
   halp::transaction<std::vector<float>> transaction;
-  std::vector<float> value = std::vector<float>(kMatrixSize, 0.f);
+  std::vector<float> value
+      = std::vector<float>(kDefaultMatrixCells.begin(), kDefaultMatrixCells.end());
 
   int dragRow{-1};
   int dragCol{-1};
@@ -156,7 +166,7 @@ struct ModMatrixWidget
   void ensureSize()
   {
     if(value.size() != std::size_t(kMatrixSize))
-      value.resize(std::size_t(kMatrixSize), 0.f);
+      value.assign(kDefaultMatrixCells.begin(), kDefaultMatrixCells.end());
   }
 
   float at(int row, int col) const
@@ -1633,8 +1643,9 @@ struct Fomo
     // normalised to [0, 1] and mapped exponentially in operator().
     //   [row][0..3] FM index of operator `col` into operator `row`
     //   [row][4]    output level of operator `row`
-    struct : halp::val_port<"Matrix", std::vector<float>>
+    struct matrix_port : halp::val_port<"Matrix", std::vector<float>>
     {
+      matrix_port() { value.assign(kDefaultMatrixCells.begin(), kDefaultMatrixCells.end()); }
       enum widget
       {
         multi_slider  // fallback only; the custom UI below is the real editor
@@ -1696,19 +1707,13 @@ struct Fomo
       g.prepare(sr);
   }
 
-  // Classic two-operator starting point: OP2 modulates OP1, OP1 is the
-  // carrier. Cells are normalised, so 0.35 maps to an index of about 2.
   static constexpr std::array<float, kMatrixSize> defaultCells() noexcept
   {
-    std::array<float, kMatrixSize> m{};
-    m[std::size_t(0 * kMatrixCols + 1)] = 0.35f;
-    m[std::size_t(0 * kMatrixCols + NumOps)] = 1.f;
-    return m;
+    return kDefaultMatrixCells;
   }
   static std::vector<float> defaultMatrix()
   {
-    constexpr auto m = defaultCells();
-    return {m.begin(), m.end()};
+    return {kDefaultMatrixCells.begin(), kDefaultMatrixCells.end()};
   }
 
   OpParamSet collectOpParams() const
