@@ -341,6 +341,7 @@ if(SCORE_TESTING AND TARGET Catch2::Catch2WithMain AND NOT SCORE_FAST_DEV_BUILD)
 
   add_executable(score_addon_synthimi_fomo_envelope_test
     tests/FomoEnvelopeTest.cpp
+    tests/FomoLfoDelayTest.cpp
     tests/FomoMidiTest.cpp)
   target_include_directories(score_addon_synthimi_fomo_envelope_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"

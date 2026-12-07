@@ -945,8 +945,10 @@ struct BlockParams
   const OpGains* carriers{};
   const OpParamSet* ops{};
   const Routing* routing{};
-  const float* pitch{};  // per-sample LFO pitch factor (global, multiplicative)
+  const float* pitch{};  // per-sample LFO pitch factor at full depth (multiplicative)
   const float* lfo{};    // per-sample, -1..1
+  float lfoPitch{0.f};   // semitones
+  float lfoDelay{0.f};   // seconds
   float pegAttack{0.02f};
   float pegDecay{0.15f};
   float pegDepth{0.f};
@@ -961,19 +963,22 @@ struct BlockParams
 struct Lfo
 {
   double phase{0.};
-  float delayRamp{1.f};
   std::uint32_t rng{0x9E3779B9u};
   float held{0.f};
 
-  void retrigger() noexcept { delayRamp = 0.f; }
-
-  float tick(float rateHz, LfoShape shape, float delaySec, double sr) noexcept
+  //! How much of the LFO a voice gets, `t` seconds after its note-on: none
+  //! for the delay, then a linear fade over half of it
+  static float amount(double t, float delaySec) noexcept
   {
-    if(delaySec > 1e-4f)
-      delayRamp = std::min(1.f, delayRamp + float(1.0 / (double(delaySec) * sr)));
-    else
-      delayRamp = 1.f;
+    if(t < double(delaySec))
+      return 0.f;
+    if(delaySec <= 0.f)
+      return 1.f;
+    return float(std::min(1., (t - double(delaySec)) / (0.5 * double(delaySec))));
+  }
 
+  float tick(float rateHz, LfoShape shape, double sr) noexcept
+  {
     phase += double(rateHz) / sr;
     bool wrapped = false;
     if(phase >= 1.0)
@@ -1010,7 +1015,7 @@ struct Lfo
         v = held;
         break;
     }
-    return v * delayRamp;
+    return v;
   }
 };
 
@@ -1084,6 +1089,7 @@ struct VoiceGroup
   // its retrigger skips new notes, and not gating it restarts the sweep under
   // notes that are already sounding.
   std::array<PitchEnv, Lanes> pitchEnv{};
+  std::array<double, Lanes> lfoTime{};  // seconds since the note-on, for the LFO delay
   std::array<int, Lanes> note{};
   std::array<int, Lanes> channel{};  // MIDI channel of the note
   std::array<bool, Lanes> gate{};    // key currently held
@@ -1185,6 +1191,7 @@ struct VoiceGroup
     active[std::size_t(lane)] = true;
     age[std::size_t(lane)] = stamp;
     pitchEnv[std::size_t(lane)].retrigger();
+    lfoTime[std::size_t(lane)] = 0.;
 
     const float key = float(midiNote);
     const float noteFreq = 440.f * std::exp2((key - 69.f) / 12.f);
@@ -1335,8 +1342,29 @@ struct VoiceGroup
         }
       }
 
-      // Global LFO pitch factor, shared by every lane...
+      const float lfoValue = bp.lfo[f];
+      float lfoAmt[Lanes];
+      bool lfoFull = true;
+      for(int l = 0; l < Lanes; ++l)
+      {
+        const auto sl = std::size_t(l);
+        lfoAmt[l] = 1.f;
+        if(!active[sl])
+          continue;
+        lfoAmt[l] = Lfo::amount(lfoTime[sl], bp.lfoDelay);
+        lfoTime[sl] += 1. / bp.rate;
+        lfoFull &= lfoAmt[l] == 1.f;
+      }
+
+      // LFO pitch factor, shared by the lanes past their LFO delay...
       vec4 pitchFactor(bp.pitch[f]);
+      if(!lfoFull && bp.lfoPitch != 0.f)
+      {
+        const float k = lfoValue * bp.lfoPitch / 12.f;
+        pitchFactor = vec4(
+            std::exp2(lfoAmt[0] * k), std::exp2(lfoAmt[1] * k), std::exp2(lfoAmt[2] * k),
+            std::exp2(lfoAmt[3] * k));
+      }
 
       // ...times each voice's own pitch envelope.
       {
@@ -1362,7 +1390,8 @@ struct VoiceGroup
         }
       }
 
-      const float lfoValue = bp.lfo[f];
+      const vec4 lfoDip
+          = vec4(lfoAmt[0], lfoAmt[1], lfoAmt[2], lfoAmt[3]) * (0.5f - 0.5f * lfoValue);
 
       // --- 1. Control-rate envelopes, packed into one register per operator,
       // scaled by the per-operator level (velocity, key scaling) and by the
@@ -1377,11 +1406,10 @@ struct VoiceGroup
 
         // Unipolar AM: depth 0 leaves the level alone, depth 1 dips to zero
         // at the LFO trough.
-        const float am
-            = 1.f - amDepth[std::size_t(op)] * (0.5f - 0.5f * lfoValue);
+        const vec4 am = vec4(1.f) - lfoDip * amDepth[std::size_t(op)];
 
         env[std::size_t(op)] = vec4(e[0], e[1], e[2], e[3])
-                               * opGain[std::size_t(op)] * vec4(am);
+                               * opGain[std::size_t(op)] * am;
         if(fading)
           env[std::size_t(op)] = env[std::size_t(op)] * vec4(fade[0], fade[1], fade[2], fade[3]);
       }
@@ -1771,18 +1799,6 @@ struct Fomo
       int midiNote, int ch, float vel, const OpParamSet& ops, const Matrix& matrix,
       float indexLimit) noexcept
   {
-    // The pitch envelope is per-voice and retriggers inside VoiceGroup::noteOn,
-    // so every note gets its own sweep. Only the LFO delay ramp is global, and
-    // restarting that under sustaining notes would audibly duck them -- so it
-    // restarts only when the synth was silent.
-    bool wasSilent = true;
-    for(const auto& g : groups)
-      if(g.sounding())
-      {
-        wasSilent = false;
-        break;
-      }
-
     const auto [g, l] = allocate(midiNote, ch);
     auto& grp = groups[std::size_t(g)];
     const auto sl = std::size_t(l);
@@ -1799,9 +1815,6 @@ struct Fomo
       grp.noteOn(l, midiNote, vel, sr, ops, matrix, indexLimit, stamp++);
       grp.channel[sl] = ch;
     }
-
-    if(wasSilent)
-      lfo.retrigger();
   }
 
   void noteOff(int midiNote, int ch) noexcept
@@ -1860,8 +1873,8 @@ struct Fomo
 
     const BlockParams bp{
         &matrix,       &carriers, &ops,     &routing,
-        pitchBuf.data(), lfoBuf.data(),
-        pegAtk,        pegDcy,    pegDepth, sr,
+        pitchBuf.data(), lfoBuf.data(), lfoPitch, lfoDelay,
+        pegAtk,       pegDcy,    pegDepth, sr,
         inputs.aa_mode.value, indexLimit};
 
     // --- Render.
@@ -1885,7 +1898,7 @@ struct Fomo
         // --- Global modulators, one pass for the piece
         for(int f = 0; f < n; ++f)
         {
-          const float l = lfo.tick(lfoRate, lfoShape, lfoDelay, sr);
+          const float l = lfo.tick(lfoRate, lfoShape, sr);
           lfoBuf[std::size_t(f)] = l;
           // LFO pitch only; each voice folds in its own pitch envelope.
           pitchBuf[std::size_t(f)] = std::exp2(l * lfoPitch / 12.f);
