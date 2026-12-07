@@ -456,6 +456,17 @@ if(SCORE_TESTING AND COMMAND score_add_test)
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
 
+  # FoMo in the application: the Matrix port starts as the matrix the DSP plays
+  score_add_test(score_addon_synthimi_fomo_app_test
+    SOURCES tests/FomoAppTest.cpp
+    APP
+    PLUGINS score_plugin_avnd score_plugin_engine score_plugin_scenario score_lib_process)
+  add_dependencies(score_addon_synthimi_fomo_app_test score_addon_synthimi)
+  target_include_directories(score_addon_synthimi_fomo_app_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures"
+    "${OSSIA_3RDPARTY_FOLDER}/kfr/include")
+
   # Cordito through score's execution: presets, controls, MIDI in, audio out
   score_add_test(score_addon_synthimi_cordito_exec_test
     SOURCES tests/CorditoExecTest.cpp
