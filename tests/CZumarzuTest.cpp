@@ -213,7 +213,9 @@ struct Rig
   }
   std::vector<float> run(double seconds, const Params& p, std::vector<float>* right = nullptr)
   {
-    const int n = std::max(1, int(seconds * fs));
+    // Rounded: (n / fs + 0.3) * fs is n + 0.3 fs - 1e-11, which int() makes
+    // one sample short
+    const int n = std::max(1, int(std::lround(seconds * fs)));
     std::vector<float> l(static_cast<std::size_t>(n)), r(static_cast<std::size_t>(n));
     // In host-sized blocks
     for(int i = 0; i < n; i += 256)
