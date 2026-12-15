@@ -14,6 +14,26 @@
 #include <malloc.h>
 #endif
 
+// Under a sanitizer the allocator is the sanitizer's: it intercepts malloc and
+// the others, and frees only what it allocated. Replacing malloc with glibc's
+// __libc_malloc would hand it blocks it never saw (a crash in free, or glibc's
+// "munmap_chunk(): invalid pointer"), so only operator new / delete are counted
+// there, on top of the sanitizer's malloc.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__) \
+    || defined(__SANITIZE_HWADDRESS__)
+#define ALLOCATION_COUNTER_SANITIZED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) \
+    || __has_feature(memory_sanitizer) || __has_feature(hwaddress_sanitizer)
+#define ALLOCATION_COUNTER_SANITIZED 1
+#endif
+#endif
+
+// malloc, calloc and realloc are counted too
+#if defined(__GLIBC__) && !defined(ALLOCATION_COUNTER_SANITIZED)
+#define ALLOCATION_COUNTER_COUNTS_MALLOC 1
+#endif
+
 namespace
 {
 std::atomic<bool> g_watch{false};
@@ -26,7 +46,7 @@ inline void countAllocation() noexcept
 }
 }
 
-#if defined(__GLIBC__)
+#if defined(ALLOCATION_COUNTER_COUNTS_MALLOC)
 // glibc's own entry points: malloc and the others below forward to them,
 // operator new calls them directly, so that each allocation counts once
 extern "C" void* __libc_malloc(std::size_t);
@@ -62,7 +82,7 @@ inline void* counted(std::size_t n) noexcept
 {
   countAllocation();
   n = n ? n : 1;
-#if defined(__GLIBC__)
+#if defined(ALLOCATION_COUNTER_COUNTS_MALLOC)
   return __libc_malloc(n);
 #else
   return std::malloc(n);
@@ -74,7 +94,7 @@ inline void* counted(std::size_t n, std::align_val_t a) noexcept
   countAllocation();
   const auto align = static_cast<std::size_t>(a);
   n = n ? n : 1;
-#if defined(__GLIBC__)
+#if defined(ALLOCATION_COUNTER_COUNTS_MALLOC)
   return __libc_memalign(align, n);
 #elif defined(_WIN32)
   return _aligned_malloc(n, align);
