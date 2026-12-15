@@ -1769,7 +1769,7 @@ TEST_CASE("The allocation counter sees every kind of allocation", "[czumarzu][ro
   void* c = ::operator new[](64, std::align_val_t{64}, std::nothrow);
   void* d = ::operator new(16, std::nothrow);
   int expected = 4;
-#if defined(__GLIBC__)
+#if defined(ALLOCATION_COUNTER_COUNTS_MALLOC)
   void* (*volatile m)(std::size_t) = &std::malloc;
   void* (*volatile ca)(std::size_t, std::size_t) = &std::calloc;
   void* (*volatile re)(void*, std::size_t) = &std::realloc;
@@ -1783,7 +1783,7 @@ TEST_CASE("The allocation counter sees every kind of allocation", "[czumarzu][ro
   ::operator delete(b, std::align_val_t{64});
   ::operator delete[](c, std::align_val_t{64});
   ::operator delete(d);
-#if defined(__GLIBC__)
+#if defined(ALLOCATION_COUNTER_COUNTS_MALLOC)
   std::free(e);
   std::free(f);
 #endif
