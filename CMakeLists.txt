@@ -161,6 +161,7 @@ avnd_score_plugin_add(
     Cordito/Dsp/Waveguide.hpp
     Dsp/Denormals.hpp
     Dsp/Numeric.hpp
+    Dsp/Stiffness.hpp
   TARGET cordito
   MAIN_CLASS Cordito
   NAMESPACE crd
@@ -196,15 +197,18 @@ avnd_score_plugin_add(
     ViceVersa/Dsp/Base.hpp
     ViceVersa/Dsp/Ladder.hpp
     ViceVersa/Dsp/Modulation.hpp
-    ViceVersa/Dsp/SampledBanks.hpp
     ViceVersa/Dsp/Simd.hpp
     ViceVersa/Dsp/Vector.hpp
     ViceVersa/Dsp/Wavetable.hpp
+    Dsp/Adsr.hpp
     Dsp/Denormals.hpp
     Dsp/Halfband.hpp
+    Dsp/Lfo.hpp
     Dsp/Mono.hpp
     Dsp/Numeric.hpp
     Dsp/Output.hpp
+    Dsp/SampledBanks.hpp
+    Dsp/Spectra.hpp
   TARGET viceversa
   MAIN_CLASS ViceVersa
   NAMESPACE viceversa
@@ -288,6 +292,32 @@ if("${CMAKE_CXX_COMPILER_ID}" MATCHES ".*Clang")
     COMPILE_OPTIONS -fno-lto -mllvm -inline-threshold=40)
 endif()
 endif()
+
+avnd_score_plugin_add(
+  BASE_TARGET score_addon_synthimi
+  SOURCES
+    PicoPlus/PicoPlus.hpp
+    PicoPlus/PicoPlusDsp.hpp
+    PicoPlus/SpectrumView.hpp
+    PicoPlus/Dsp/Analysis.hpp
+    PicoPlus/Dsp/Analysis.cpp
+    PicoPlus/Dsp/Base.hpp
+    PicoPlus/Dsp/Shaping.hpp
+    PicoPlus/Dsp/Sources.hpp
+    Dsp/Adsr.hpp
+    Dsp/Denormals.hpp
+    Dsp/Lfo.hpp
+    Dsp/Mono.hpp
+    Dsp/Numeric.hpp
+    Dsp/Output.hpp
+    Dsp/SampledBanks.hpp
+    Dsp/Spectra.hpp
+    Dsp/Stiffness.hpp
+  TARGET picoplus
+  MAIN_CLASS PicoPlus
+  NAMESPACE picoplus
+  OPTIMIZED
+)
 
 avnd_score_plugin_finalize(
   BASE_TARGET score_addon_synthimi
@@ -388,10 +418,27 @@ if(SCORE_TESTING AND TARGET Catch2::Catch2WithMain AND NOT SCORE_FAST_DEV_BUILD)
   endif()
   add_test(NAME score_addon_synthimi_viceversa_test COMMAND score_addon_synthimi_viceversa_test)
 
+  # PicoPlus: where its partials are and how loud, its phases, its filter,
+  # envelopes, noise and unison, the sound file's analysis and its hand-off,
+  # voices and robustness. Built as the object is, for the AVX2 it runs on.
+  add_executable(score_addon_synthimi_picoplus_test
+    tests/PicoPlusTest.cpp
+    PicoPlus/Dsp/Analysis.cpp)
+  target_include_directories(score_addon_synthimi_picoplus_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${OSSIA_3RDPARTY_FOLDER}/kfr/include")
+  target_link_libraries(score_addon_synthimi_picoplus_test PRIVATE
+    Catch2::Catch2WithMain score_plugin_avnd)
+  if(NOT MSVC)
+    target_compile_options(score_addon_synthimi_picoplus_test PRIVATE ${SCORE_AVND_OPT_FLAGS})
+  endif()
+  set_target_properties(score_addon_synthimi_picoplus_test PROPERTIES UNITY_BUILD OFF)
+  add_test(NAME score_addon_synthimi_picoplus_test COMMAND score_addon_synthimi_picoplus_test)
+
   # Writes CZumarzu's and ViceVersa's presets for the default package:
   #   score_addon_synthimi_make_presets <package>/Presets
   add_executable(score_addon_synthimi_make_presets
-    tools/SynthimiPresets.cpp tools/SynthimiPresets.hpp)
+    tools/SynthimiPresets.cpp tools/SynthimiPresets.hpp PicoPlus/Dsp/Analysis.cpp)
   target_include_directories(score_addon_synthimi_make_presets PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${OSSIA_3RDPARTY_FOLDER}/kfr/include")
@@ -402,7 +449,8 @@ if(SCORE_TESTING AND TARGET Catch2::Catch2WithMain AND NOT SCORE_FAST_DEV_BUILD)
 
   # The presets the tool writes: loaded back by name onto the right ports,
   # each at -24 dBFS
-  add_executable(score_addon_synthimi_presets_test tests/SynthimiPresetsTest.cpp)
+  add_executable(score_addon_synthimi_presets_test tests/SynthimiPresetsTest.cpp
+    PicoPlus/Dsp/Analysis.cpp)
   target_include_directories(score_addon_synthimi_presets_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${OSSIA_3RDPARTY_FOLDER}/kfr/include")
@@ -477,6 +525,32 @@ if(SCORE_TESTING AND COMMAND score_add_test)
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures"
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish")
+
+  # PicoPlus through score's execution: controls, a drawing, MIDI in, audio
+  # out; a sound file loaded while it plays, analysed by its worker
+  score_add_test(score_addon_synthimi_picoplus_exec_test
+    SOURCES tests/PicoPlusExecTest.cpp PicoPlus/Dsp/Analysis.cpp
+    APP
+    PLUGINS score_plugin_avnd score_plugin_dataflow score_plugin_engine score_plugin_scenario score_lib_process)
+  add_dependencies(score_addon_synthimi_picoplus_exec_test score_addon_synthimi)
+  target_include_directories(score_addon_synthimi_picoplus_exec_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures"
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish"
+    "${OSSIA_3RDPARTY_FOLDER}/kfr/include")
+
+  # PicoPlus's node: the spectrum view and every control in its layout
+  score_add_test(score_addon_synthimi_picoplus_ui_test
+    SOURCES tests/PicoPlusUiTest.cpp PicoPlus/Dsp/Analysis.cpp
+    GUI
+    APP
+    PLUGINS score_plugin_avnd score_plugin_scenario score_lib_process)
+  add_dependencies(score_addon_synthimi_picoplus_ui_test score_addon_synthimi)
+  target_include_directories(score_addon_synthimi_picoplus_ui_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures"
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish"
+    "${OSSIA_3RDPARTY_FOLDER}/kfr/include")
 
   # Kabang through score's execution: the stretchers of a sample loaded with
   # the document or while it plays. Same compiler requirement as the object.
