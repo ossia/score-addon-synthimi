@@ -197,8 +197,10 @@ TEST_CASE("The presets load back onto their ports, at their level", "[synthimi][
   std::filesystem::create_directories(root);
   czumarzuPresets(root);
   viceVersaPresets(root);
+  picoPlusPresets(root);
 
   CHECK(checkFolder<czumarzu::CZumarzu>(root / "CZumarzu") > 0);
   CHECK(checkFolder<viceversa::ViceVersa>(root / "ViceVersa") > 0);
+  CHECK(checkFolder<picoplus::PicoPlus>(root / "PicoPlus") > 0);
   std::filesystem::remove_all(root);
 }

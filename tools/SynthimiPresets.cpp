@@ -1,4 +1,4 @@
-// Writes the default package's presets for CZumarzu and ViceVersa.
+// Writes the default package's presets for CZumarzu, ViceVersa and PicoPlus.
 //
 //   score_addon_synthimi_make_presets <Presets folder>
 //
@@ -23,6 +23,7 @@ int main(int argc, char** argv)
     const std::filesystem::path root = argv[1];
     czumarzuPresets(root);
     viceVersaPresets(root);
+    picoPlusPresets(root);
   }
   catch(const std::exception& e)
   {

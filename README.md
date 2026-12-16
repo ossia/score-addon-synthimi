@@ -412,9 +412,185 @@ Levels are matched by measurement.
 | Textures | Evolving Texture, Night Drone, Spectral Drift |
 | Effects | Comb Sweep, Glitch Corners |
 
+## PicoPlus additive synthesizer
+
+PicoPlus builds each note from sines: 16 voices, up to 256 harmonics each,
+or 512 sines with Unison. Few controls, each moving the whole spectrum.
+
+**Sources.** Two sources, **A** and **B**, are mixed by **Morph**. Each reads a
+bank of sixteen frames at its **Frame**:
+
+| Kind | Banks |
+| --- | --- |
+| Classic, additive, digital, vowels, instruments | ViceVersa's 23 spectra, the OLPC instrument resyntheses among them |
+| Additive only | **Bumps** (a comb in log frequency, after Plaits), **Drawbars** (sixteen tonewheel registrations, the 16' and 5 1/3' below the note), **Bell** (Risset's bell, fading into a free bar's modes) |
+| Yours | **Draw** (64 bars, painted in the view), **Sample** (a sound file, resynthesised: source A plays **Sample A**, source B **Sample B**) |
+
+Every frame is at the same level, so Frame and Morph change the timbre and
+not the loudness. Sources give levels only: the phases are the voice's own,
+so a morph never cancels a partial. **Scan** moves through the frames after
+each note starts, in the file's own time for a sample (1 is its speed), a
+second per bank otherwise; **Scan Loop** holds at the end, loops, or goes back
+and forth.
+
+A drawing's bars are 0 dB at the top and -60 dB at the bottom. Above the
+64th harmonic, the slope of the last eight bars goes on, at least 3 dB per
+octave down, so a drawing is not cut off at 64 f0.
+
+**Resynthesis.** The sound files in **Sample A** and **Sample B** are each
+analysed on score's thread pool, never on the audio thread:
+- Its pitch is found by YIN over its loudest second, or set by **Root A** or
+  **Root B**.
+- Every 10 ms, the fundamental is followed within a semitone.
+- For each harmonic, the analysis keeps its level, its distance from n times
+  the root, and how noisy the band around it is.
+
+The analysis reads up to 30 s. The file plays at any pitch and keeps its
+timing. **Pitch Keep** scales the measured distances:
+- At 0, the file plays perfectly harmonic.
+- At 1, it plays its own vibrato and inharmonicity.
+
+The noisiness feeds Noise, so breath and bow noise survive.
+
+The file reaches the analysis in three steps. The worker makes a buffer for
+it. The audio thread copies the file into that buffer, mixed to mono, its NaNs
+and infinities zeroed, 64 samples per frame of the tick, from 4096 to 65536 a
+tick: a bounded copy, which keeps nothing of the host's that the host may
+free. The worker then analyses the buffer. A new file, or an emptied port,
+voids an analysis still under way. What it replaces is freed on the worker as
+well. Until its analysis is ready, a source on Sample plays a saw.
+
+With A and B on Sample, Morph goes from one sound to the other harmonic by
+harmonic, each file at its own scan position: a voice into a cello, a bell
+into a choir. Both files are at the same level, as every bank's frames are.
+
+**Harmonics.** The partials can be shaped and moved by number:
+- **Partials** keeps the first n, fading over the last tenth.
+- **Parity** goes from odd only to even only.
+- **Tilt** is in dB per octave.
+- **Stiffness** stretches the partials as a stiff string does, with
+  Cordito's law.
+- **Warp** places the n-th partial at n^(1 + Warp/2) f0: compressed below 0,
+  stretched above.
+
+**Phase** sets the phases at note-on:
+- **Aligned**: sine phase. The note starts at 0, the waveform is the
+  textbook one.
+- **Spread**: Schroeder's phases, for a low crest factor.
+- **Random**: different on every note.
+
+**Filter and formant.** They act on the partials' levels, in Hz, after their
+frequencies, so they stay where they are as the pitch moves. Nothing is ever
+folded over.
+- **Filter**: Low-pass, High-pass, Band-pass, Notch, Comb (teeth at multiples
+  of the Cutoff) and Phaser (four notches an octave apart). **Slope** runs
+  from 6 dB/oct to a brick wall at 96.
+- **Resonance** raises the partials near the cutoff by up to 24 dB. Above
+  0.75, a sine sings at the cutoff as a filter does when it self-oscillates,
+  even where no partial is.
+- **Formant**: ViceVersa's five vowels, moved through by **Vowel** and moved
+  in pitch by **Formant Shift**.
+
+**Envelopes.**
+- **The Amp ADSR** is each partial's own envelope.
+- **Attack Tilt** and **Decay Tilt** scale each partial's attack, and its
+  decay and release, by (f / f0)^(1.5 x tilt):
+  - Decay Tilt above 0 is a pluck, a mallet or a piano: the upper partials
+    die first. Below 0, they ring longer, as glass and metal.
+  - Attack Tilt above 0 is a brass bloom.
+- **Blur** smooths each partial's level in time. A jump of the spectrum (a
+  frame, the filter, a morph) becomes a glide, and a staccato change leaves a
+  tail. Every change is smoothed over at least 2 ms, so a jump never clicks.
+- **Transient** starts each note noisier, its partials scattered in pitch and
+  its upper partials louder, settling over **Transient Time**. It goes
+  through the filter and the formant: the attack additive synthesis lacks,
+  made of the same partials.
+- **The Spec ADSR** moves the cutoff (**Env Cutoff**) and the morph (**Env
+  Morph**).
+
+**Motion.**
+- **Noise** widens each partial into a narrow band of noise (Loris'
+  bandwidth enhancement), more on the upper partials. Each partial keeps its
+  power.
+- **Shimmer** walks each partial's frequency (up to 30 cents, growing with its
+  number) and its level (3 dB) at random, slowly.
+- **Unison** plays 2 to 4 copies of every partial, **Detune** cents apart, at
+  random phases. A copy of 256 harmonics is halved above two copies.
+- **Stereo** places each partial: odd and even to either side, at random,
+  rising (the low ones in the middle), or by unison copy. **Width** scales
+  the placement.
+
+**Modulation and play.**
+- Four LFOs per voice, as Cordito's and ViceVersa's: Pitch, Morph, Frame A
+  or B, Cutoff, Resonance, Warp, Vowel, Tilt, Width or Level.
+- **Pressure To** and **CC74 To**: Morph, Cutoff, Vowel, Frame A, Noise or
+  Shimmer.
+- Bend, pressure and CC 74 are read per MIDI channel (MPE). The mod wheel is a
+  vibrato and CC 64 the pedal. Poly, Mono or Legato, with Glide.
+
+**The view.**
+- On the left, the first 64 harmonics of A and B. A drawing is painted
+  there, one undo step per gesture; the buttons pick which drawing.
+- On the right, in Hz, the filter and the formant for middle C, and the
+  partials of the newest voice as it plays.
+
+**The engine.** Each voice is a bank of complex rotators, eight per AVX
+register, two registers at a time.
+
+Every 32 samples, the spectrum is computed for each voice, its harmonics
+eight at a time, and each sine is given a target level, ramped to over those
+32 samples. A note that holds still reuses the last period's spectrum. Per
+sample, only the rotations and the sums.
+
+Every sine's step is an exact multiple of the fundamental's, in double. Each
+sine keeps its exact phase, and a few blocks of rotators are set back to
+theirs every period. The rotation each float rotator makes beyond its step is
+measured and taken back. So the phases never drift: an Aligned saw is the
+same saw after ten minutes, to a thousandth of a radian.
+
+A partial fades from 2 kHz below the band limit to the limit itself, at
+min(0.45 fs, 20 kHz). A preset has the same partials at 44.1, 48 or 96 kHz,
+and nothing aliases. A fast sweep leaves sidebands above the limit, under
+-70 dB and under Nyquist, from the frequencies moving once per 32 samples.
+
+Nothing allocates after `prepare()`, apart from the worker's requests when a
+file is loaded. Note-ons are sample-accurate.
+
+Measured with the `[.bench]` test, 5 s rendered in 256-frame buffers at
+48 kHz, release build, `-O3 -march=native` (AVX2), on an Intel Core
+i7-6900K (Broadwell-E, 3.2 GHz):
+
+| Load | AVX2 | SSE2 |
+| --- | --- | --- |
+| 16 voices around C3, held, nothing moving | 5.0 % of one core | 9.0 % |
+| 16 voices of 512 sines from C1: Unison 2, Shimmer, Noise and a vibrato, every frequency moving every period | 25 % | 43 % |
+
+The SSE2 column is the same code built without `-march`: KFR splits each
+eight-lane operation in two.
+
+### PicoPlus presets
+
+The default package's `Presets/PicoPlus` collection holds 38 presets. Levels
+are matched by measurement. None needs a sound file.
+
+| Category | Presets |
+| --- | --- |
+| Pad | Prism Choir, Glass Horizon, Slow Bloom, Breathing Organ, Shimmer Field, Vowel Drift |
+| Bells | Risset Bell, Tubular Air, Gamelan Warp, Frozen Chime |
+| Keys | Drawbar Nine, Additive EP, Hammered Glass, Toy Clock |
+| Pluck | Harp Light, Kalimba Fold, Comb Pluck, Koto Steel |
+| Bass | Sine Stack Bass, Odd Bass, Formant Bass |
+| Lead | Unison Saw, Brass Bloom, Whistle Reso, Glass Lead, Drawn Flute, Drawn Clarinet |
+| Vocal | Choir Ah-Oh, Breath Voice, Talking Partials |
+| Motion | Phaser Rain, Scanned Strings, Blur Steps, Spectral Tide |
+| Textures | Air Organ, Metal Fog, Ghost Brass, Comb Drone |
+
+Presets store their values by port index: PicoPlus's ports must only ever be
+appended to, and its enumerations likewise.
+
 ### Regenerating the presets
 
-The presets of both are generated: after changing their ports or voicing,
+The presets of all three are generated: after changing their ports or voicing,
 
     score_addon_synthimi_make_presets <package>/Presets
 

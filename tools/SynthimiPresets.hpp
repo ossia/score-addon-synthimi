@@ -1,8 +1,9 @@
 #pragma once
 
-// The presets of the default package for CZumarzu and ViceVersa, and how
-// they are written: see SynthimiPresets.cpp. Included once per program.
+// The presets of the default package for CZumarzu, ViceVersa and PicoPlus,
+// and how they are written: see SynthimiPresets.cpp. Included once per program.
 #include <CZumarzu/CZumarzu.hpp>
+#include <PicoPlus/PicoPlus.hpp>
 #include <ViceVersa/ViceVersa.hpp>
 
 #include <algorithm>
@@ -1602,6 +1603,504 @@ void viceVersaPresets(const std::filesystem::path& root)
     p.set(*r);
     write(dir, p.name, p.category, *r,
           r->inputs.level);
+  }
+}
+
+// ---- PicoPlus ---------------------------------------------------------------
+namespace pp
+{
+using picoplus::ExprTarget;
+using picoplus::FilterMode;
+using picoplus::LfoShape;
+using picoplus::ModTarget;
+using picoplus::PhaseMode;
+using picoplus::PicoPlus;
+using picoplus::PlayMode;
+using picoplus::ScanLoop;
+using picoplus::SourceId;
+using picoplus::StereoMode;
+
+void sources(PicoPlus& r, SourceId a, float fa, SourceId b, float fb, float morph = 0.f)
+{
+  auto& in = r.inputs;
+  in.a_bank.value = a;
+  in.a_frame.value = fa;
+  in.b_bank.value = b;
+  in.b_frame.value = fb;
+  in.morph.value = morph;
+}
+
+void amp(PicoPlus& r, float a, float d, float s, float rel, float atkTilt = 0.f, float decTilt = 0.f)
+{
+  auto& in = r.inputs;
+  in.a_attack.value = a;
+  in.a_decay.value = d;
+  in.a_sustain.value = s;
+  in.a_release.value = rel;
+  in.attack_tilt.value = atkTilt;
+  in.decay_tilt.value = decTilt;
+}
+
+void spec(PicoPlus& r, float a, float d, float s, float rel, float cutoff, float morph = 0.f)
+{
+  auto& in = r.inputs;
+  in.s_attack.value = a;
+  in.s_decay.value = d;
+  in.s_sustain.value = s;
+  in.s_release.value = rel;
+  in.env_cutoff.value = cutoff;
+  in.env_morph.value = morph;
+}
+
+void filter(PicoPlus& r, FilterMode mode, float cutoff, float res = 0.2f, float slope = 24.f,
+            float key = 0.5f, float vel = 12.f)
+{
+  auto& in = r.inputs;
+  in.filter.value = mode;
+  in.cutoff.value = cutoff;
+  in.resonance.value = res;
+  in.slope.value = slope;
+  in.key_track.value = key;
+  in.vel_cutoff.value = vel;
+}
+
+void formant(PicoPlus& r, float vowel, float shift, float depth)
+{
+  auto& in = r.inputs;
+  in.vowel.value = vowel;
+  in.formant_shift.value = shift;
+  in.formant.value = depth;
+}
+
+void harmonics(PicoPlus& r, int partials, float parity = 0.f, float tilt = 0.f,
+               float stiffness = 0.f, float warp = 0.f, PhaseMode phase = PhaseMode::Aligned)
+{
+  auto& in = r.inputs;
+  in.partials.value = partials;
+  in.parity.value = parity;
+  in.tilt.value = tilt;
+  in.stiffness.value = stiffness;
+  in.warp.value = warp;
+  in.phase.value = phase;
+}
+
+void motion(PicoPlus& r, float noise, float shimmer, int unison = 1, float detune = 15.f,
+            StereoMode stereo = StereoMode::Rising, float width = 0.3f)
+{
+  auto& in = r.inputs;
+  in.noise.value = noise;
+  in.shimmer.value = shimmer;
+  in.unison.value = unison;
+  in.detune.value = detune;
+  in.stereo.value = stereo;
+  in.width.value = width;
+}
+
+void transient(PicoPlus& r, float amount, float time)
+{
+  r.inputs.transient.value = amount;
+  r.inputs.transient_time.value = time;
+}
+
+void lfo(PicoPlus& r, int n, ModTarget target, LfoShape shape, float period, float depth,
+         float phase = 0.f, float delay = 0.f)
+{
+  auto& in = r.inputs;
+  auto set = [&](auto& t, auto& sh, auto& pe, auto& de, auto& ph, auto& dl) {
+    t.value = target;
+    sh.value = shape;
+    pe.value = period;
+    de.value = depth;
+    ph.value = phase;
+    dl.value = delay;
+  };
+  switch(n)
+  {
+#define PICOPLUS_SET_LFO(N)                                                              \
+  case N:                                                                              \
+    set(in.lfo##N##_target, in.lfo##N##_shape, in.lfo##N##_period, in.lfo##N##_depth,  \
+        in.lfo##N##_phase, in.lfo##N##_delay);                                         \
+    break;
+    PICOPLUS_SET_LFO(1)
+    PICOPLUS_SET_LFO(2)
+    PICOPLUS_SET_LFO(3)
+    PICOPLUS_SET_LFO(4)
+#undef PICOPLUS_SET_LFO
+  }
+}
+
+//! A vibrato of `semitones` on LFO 3: the pitch depth is on a squared curve
+void vibrato(PicoPlus& r, float semitones, float period, float delay)
+{
+  lfo(r, 3, ModTarget::Pitch, LfoShape::Triangle, period,
+      std::sqrt(semitones / picoplus::kModPitch), 0.f, delay);
+}
+
+//! A drawing, from levels in dB of its first harmonics, silent above
+std::vector<float> bars(std::initializer_list<float> dbs)
+{
+  std::vector<float> v(picoplus::kDrawBars, 0.f);
+  std::size_t k = 0;
+  for(float d : dbs)
+    v[k++] = d <= -60.f ? 0.f : 1.f + d / 60.f;
+  return v;
+}
+}
+
+void picoPlusPresets(const std::filesystem::path& root)
+{
+  using namespace pp;
+  const auto dir = presetFolder(root, "PicoPlus");
+  struct Preset
+  {
+    const char* name;
+    const char* category;
+    std::function<void(PicoPlus&)> set;
+  };
+  const std::vector<Preset> presets = {
+      // ---- pads: morphs, slow blooms, ensembles ----
+      {"Prism Choir", "Pad",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Vowels, 0.2f, SourceId::Strings, 0.5f, 0.4f);
+         formant(r, 0.25f, 0.f, 0.6f);
+         motion(r, 0.08f, 0.35f, 3, 18.f, StereoMode::Unison, 0.8f);
+         amp(r, 1.2f, 1.f, 0.9f, 2.5f, 0.4f);
+         filter(r, FilterMode::LowPass, 5000.f, 0.1f);
+         lfo(r, 1, ModTarget::Morph, LfoShape::Sine, 7.f, 0.3f);
+       }},
+      {"Glass Horizon", "Pad",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Glass, 0.3f, SourceId::Glass, 0.9f);
+         spec(r, 3.f, 4.f, 0.6f, 3.f, 0.f, 0.8f);
+         motion(r, 0.f, 0.2f, 1, 15.f, StereoMode::Random, 0.7f);
+         amp(r, 2.f, 1.f, 1.f, 3.f);
+         r.inputs.blur.value = 0.6f;
+       }},
+      {"Slow Bloom", "Pad",
+       [](PicoPlus& r) {
+         sources(r, SourceId::SineSaw, 1.f, SourceId::Brass, 0.5f, 0.3f);
+         amp(r, 1.5f, 2.f, 0.8f, 2.f, 0.9f);
+         filter(r, FilterMode::LowPass, 7000.f, 0.15f);
+         motion(r, 0.05f, 0.1f, 2, 10.f, StereoMode::Rising, 0.6f);
+       }},
+      {"Breathing Organ", "Pad",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Drawbars, 0.6f, SourceId::Organ, 0.5f);
+         motion(r, 0.25f, 0.f, 1, 15.f, StereoMode::OddEven, 0.4f);
+         amp(r, 0.3f, 1.f, 1.f, 0.8f);
+         filter(r, FilterMode::Off, 8000.f);
+         lfo(r, 1, ModTarget::Tilt, LfoShape::Sine, 5.f, 0.3f);
+       }},
+      {"Shimmer Field", "Pad",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Bumps, 0.4f, SourceId::HarmonicSweep, 0.3f, 0.5f);
+         motion(r, 0.1f, 0.8f, 1, 15.f, StereoMode::Random, 1.f);
+         amp(r, 2.f, 1.f, 1.f, 4.f);
+         r.inputs.blur.value = 1.5f;
+       }},
+      {"Vowel Drift", "Pad",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Voices, 0.5f, SourceId::Vowels, 0.5f, 0.5f);
+         formant(r, 0.3f, 0.f, 0.9f);
+         lfo(r, 1, ModTarget::Vowel, LfoShape::Triangle, 8.f, 0.5f);
+         motion(r, 0.1f, 0.2f, 2, 12.f, StereoMode::Unison, 0.7f);
+         amp(r, 0.8f, 1.f, 1.f, 2.f);
+       }},
+
+      // ---- bells: inharmonic, their upper partials dying first or last ----
+      {"Risset Bell", "Bells",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Bell, 0.f, SourceId::Bell, 0.f);
+         amp(r, 0.002f, 6.f, 0.f, 6.f, 0.f, 0.6f);
+         harmonics(r, 256, 0.f, 0.f, 0.f, 0.f, PhaseMode::Random);
+         motion(r, 0.f, 0.f, 1, 15.f, StereoMode::Random, 0.5f);
+         filter(r, FilterMode::Off, 8000.f);
+       }},
+      {"Tubular Air", "Bells",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Bell, 0.5f, SourceId::Bell, 0.5f);
+         harmonics(r, 256, 0.f, 0.f, 0.3f);
+         amp(r, 0.002f, 4.f, 0.f, 4.f, 0.f, 0.4f);
+         motion(r, 0.1f, 0.f);
+         transient(r, 0.4f, 0.01f);
+         filter(r, FilterMode::Off, 8000.f);
+       }},
+      {"Gamelan Warp", "Bells",
+       [](PicoPlus& r) {
+         sources(r, SourceId::SineSaw, 0.6f, SourceId::SineSaw, 0.6f);
+         harmonics(r, 256, 0.f, 0.f, 0.f, 0.45f);
+         amp(r, 0.001f, 3.f, 0.f, 3.f, 0.f, 0.5f);
+         transient(r, 0.6f, 0.01f);
+         motion(r, 0.f, 0.1f);
+       }},
+      {"Frozen Chime", "Bells",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Glass, 1.f, SourceId::Glass, 1.f);
+         harmonics(r, 256, 0.f, 0.f, 0.f, -0.3f);
+         amp(r, 0.002f, 5.f, 0.f, 5.f, 0.f, -0.4f);
+         motion(r, 0.f, 0.f, 1, 15.f, StereoMode::Random, 0.8f);
+         r.inputs.blur.value = 0.3f;
+         filter(r, FilterMode::Off, 8000.f);
+       }},
+
+      // ---- keys ----
+      {"Drawbar Nine", "Keys",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Drawbars, 1.f, SourceId::Drawbars, 1.f);
+         amp(r, 0.002f, 0.1f, 1.f, 0.08f);
+         transient(r, 0.3f, 0.005f);
+         motion(r, 0.05f, 0.f, 1, 15.f, StereoMode::OddEven, 0.5f);
+         lfo(r, 1, ModTarget::Pitch, LfoShape::Sine, 0.15f, 0.06f);
+         filter(r, FilterMode::Off, 8000.f);
+       }},
+      {"Additive EP", "Keys",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Keys, 0.2f, SourceId::Keys, 0.2f);
+         harmonics(r, 256, 0.f, 0.f, 0.2f);
+         amp(r, 0.002f, 2.5f, 0.2f, 0.5f, 0.f, 0.5f);
+         transient(r, 0.3f, 0.01f);
+         filter(r, FilterMode::LowPass, 4000.f, 0.1f, 24.f, 0.5f, 30.f);
+       }},
+      {"Hammered Glass", "Keys",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Glass, 0.6f, SourceId::Glass, 0.6f);
+         harmonics(r, 256, 0.f, 0.f, 0.6f);
+         amp(r, 0.001f, 2.f, 0.f, 1.f, 0.f, 0.4f);
+         transient(r, 0.7f, 0.008f);
+         filter(r, FilterMode::Off, 8000.f);
+       }},
+      {"Toy Clock", "Keys",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Mallets, 0.5f, SourceId::Mallets, 0.5f);
+         harmonics(r, 256, 0.f, 0.f, 0.f, 0.2f);
+         amp(r, 0.001f, 0.6f, 0.f, 0.5f, 0.f, 0.3f);
+         transient(r, 0.5f, 0.006f);
+         filter(r, FilterMode::Off, 8000.f);
+       }},
+
+      // ---- plucks: upper partials die first ----
+      {"Harp Light", "Pluck",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Plucked, 0.3f, SourceId::Plucked, 0.3f);
+         amp(r, 0.001f, 2.f, 0.f, 0.8f, 0.f, 0.6f);
+         transient(r, 0.3f, 0.005f);
+         filter(r, FilterMode::LowPass, 9000.f, 0.1f);
+       }},
+      {"Kalimba Fold", "Pluck",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Fold, 0.4f, SourceId::Mallets, 0.7f, 0.5f);
+         harmonics(r, 256, 0.f, 0.f, 0.f, 0.1f);
+         amp(r, 0.001f, 1.f, 0.f, 0.6f, 0.f, 0.7f);
+         filter(r, FilterMode::Off, 8000.f);
+       }},
+      {"Comb Pluck", "Pluck",
+       [](PicoPlus& r) {
+         sources(r, SourceId::SineSaw, 1.f, SourceId::SineSaw, 1.f);
+         filter(r, FilterMode::Comb, 700.f, 0.f, 40.f, 1.f, 0.f);
+         spec(r, 0.001f, 0.3f, 0.f, 0.3f, 24.f);
+         amp(r, 0.001f, 1.2f, 0.f, 0.6f, 0.f, 0.5f);
+       }},
+      {"Koto Steel", "Pluck",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Strings, 0.1f, SourceId::Strings, 0.1f);
+         harmonics(r, 256, 0.f, 0.f, 0.4f);
+         amp(r, 0.001f, 1.5f, 0.f, 0.7f, 0.f, 0.5f);
+         transient(r, 0.5f, 0.004f);
+         filter(r, FilterMode::LowPass, 6000.f, 0.1f);
+       }},
+
+      // ---- basses ----
+      {"Sine Stack Bass", "Bass",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Draw, 0.f, SourceId::Draw, 0.f);
+         r.inputs.a_draw.value = bars({0.f, -5.f, -9.f, -14.f, -20.f, -26.f, -33.f});
+         filter(r, FilterMode::LowPass, 1500.f, 0.2f, 24.f, 0.5f, 12.f);
+         spec(r, 0.001f, 0.2f, 0.f, 0.2f, 24.f);
+         amp(r, 0.002f, 0.3f, 0.8f, 0.15f);
+         r.inputs.play_mode.value = PlayMode::Legato;
+         r.inputs.glide.value = 0.05f;
+         motion(r, 0.f, 0.f, 1, 15.f, StereoMode::Rising, 0.f);
+       }},
+      {"Odd Bass", "Bass",
+       [](PicoPlus& r) {
+         sources(r, SourceId::SquareSaw, 0.f, SourceId::SquareSaw, 0.f);
+         harmonics(r, 256, -1.f);
+         filter(r, FilterMode::LowPass, 800.f, 0.5f);
+         spec(r, 0.001f, 0.25f, 0.f, 0.2f, 36.f);
+         amp(r, 0.002f, 0.4f, 0.7f, 0.1f);
+         r.inputs.play_mode.value = PlayMode::Mono;
+         motion(r, 0.f, 0.f, 1, 15.f, StereoMode::Rising, 0.f);
+       }},
+      {"Formant Bass", "Bass",
+       [](PicoPlus& r) {
+         sources(r, SourceId::SineSaw, 1.f, SourceId::SineSaw, 1.f);
+         formant(r, 0.7f, -5.f, 0.8f);
+         filter(r, FilterMode::LowPass, 3000.f, 0.15f);
+         lfo(r, 1, ModTarget::Vowel, LfoShape::Sine, 2.f, 0.3f);
+         amp(r, 0.002f, 0.5f, 0.8f, 0.15f);
+         r.inputs.play_mode.value = PlayMode::Mono;
+         motion(r, 0.f, 0.f, 1, 15.f, StereoMode::Rising, 0.1f);
+       }},
+
+      // ---- leads ----
+      {"Unison Saw", "Lead",
+       [](PicoPlus& r) {
+         sources(r, SourceId::SineSaw, 1.f, SourceId::SineSaw, 1.f);
+         motion(r, 0.f, 0.f, 4, 25.f, StereoMode::Unison, 0.9f);
+         filter(r, FilterMode::LowPass, 9000.f, 0.1f);
+         amp(r, 0.005f, 0.2f, 0.9f, 0.3f);
+       }},
+      {"Brass Bloom", "Lead",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Brass, 0.6f, SourceId::Brass, 0.6f);
+         amp(r, 0.04f, 0.3f, 0.85f, 0.25f, 0.8f);
+         filter(r, FilterMode::LowPass, 1800.f, 0.15f);
+         spec(r, 0.08f, 0.4f, 0.5f, 0.3f, 30.f);
+         vibrato(r, 0.15f, 0.2f, 0.4f);
+       }},
+      {"Whistle Reso", "Lead",
+       [](PicoPlus& r) {
+         sources(r, SourceId::PulseWidth, 0.3f, SourceId::PulseWidth, 0.3f);
+         filter(r, FilterMode::LowPass, 1200.f, 0.9f);
+         spec(r, 0.01f, 0.6f, 0.3f, 0.3f, 30.f);
+         amp(r, 0.005f, 0.3f, 0.8f, 0.2f);
+         r.inputs.play_mode.value = PlayMode::Legato;
+         r.inputs.glide.value = 0.08f;
+       }},
+      {"Glass Lead", "Lead",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Glass, 0.8f, SourceId::Glass, 0.8f);
+         harmonics(r, 256, 0.5f);
+         filter(r, FilterMode::LowPass, 6000.f, 0.1f);
+         amp(r, 0.01f, 0.2f, 0.9f, 0.3f);
+         transient(r, 0.2f, 0.01f);
+         vibrato(r, 0.2f, 0.18f, 0.3f);
+       }},
+      {"Drawn Flute", "Lead",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Draw, 0.f, SourceId::Draw, 0.f);
+         r.inputs.a_draw.value = bars({0.f, -9.f, -16.f, -26.f, -30.f, -38.f, -44.f, -50.f});
+         motion(r, 0.25f, 0.05f);
+         amp(r, 0.06f, 0.3f, 0.9f, 0.2f, 0.3f);
+         transient(r, 0.4f, 0.03f);
+         vibrato(r, 0.15f, 0.2f, 0.35f);
+         filter(r, FilterMode::Off, 8000.f);
+       }},
+      {"Drawn Clarinet", "Lead",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Draw, 0.f, SourceId::Draw, 0.f);
+         r.inputs.a_draw.value = bars(
+             {0.f, -30.f, -4.f, -32.f, -8.f, -30.f, -14.f, -32.f, -20.f, -34.f, -24.f, -36.f});
+         motion(r, 0.12f, 0.f);
+         amp(r, 0.04f, 0.3f, 0.9f, 0.15f);
+         transient(r, 0.25f, 0.02f);
+         filter(r, FilterMode::LowPass, 4000.f, 0.f, 24.f, 0.5f, 20.f);
+       }},
+
+      // ---- voices ----
+      {"Choir Ah-Oh", "Vocal",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Voices, 0.4f, SourceId::Voices, 0.4f);
+         formant(r, 0.f, 0.f, 0.9f);
+         lfo(r, 1, ModTarget::Vowel, LfoShape::Triangle, 6.f, 0.75f);
+         motion(r, 0.1f, 0.3f, 3, 15.f, StereoMode::Unison, 0.8f);
+         amp(r, 0.6f, 1.f, 1.f, 1.5f);
+       }},
+      {"Breath Voice", "Vocal",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Voices, 0.7f, SourceId::Voices, 0.7f);
+         formant(r, 0.25f, 0.f, 0.7f);
+         motion(r, 0.5f, 0.f);
+         amp(r, 0.3f, 0.5f, 0.9f, 0.8f);
+         r.inputs.pressure_to.value = ExprTarget::Noise;
+         r.inputs.cc74_to.value = ExprTarget::Vowel;
+       }},
+      {"Talking Partials", "Vocal",
+       [](PicoPlus& r) {
+         sources(r, SourceId::SineSaw, 1.f, SourceId::SineSaw, 1.f);
+         formant(r, 0.5f, 0.f, 1.f);
+         lfo(r, 1, ModTarget::Vowel, LfoShape::Random, 0.25f, 0.5f);
+         r.inputs.cc74_to.value = ExprTarget::Vowel;
+         amp(r, 0.01f, 0.3f, 0.9f, 0.3f);
+         r.inputs.play_mode.value = PlayMode::Mono;
+       }},
+
+      // ---- motion ----
+      {"Phaser Rain", "Motion",
+       [](PicoPlus& r) {
+         sources(r, SourceId::SineSaw, 1.f, SourceId::SineSaw, 1.f);
+         filter(r, FilterMode::Phaser, 300.f, 0.f, 24.f, 0.f, 0.f);
+         lfo(r, 1, ModTarget::Cutoff, LfoShape::Sine, 6.f, 0.5f);
+         amp(r, 0.5f, 1.f, 1.f, 2.f);
+         motion(r, 0.f, 0.f, 1, 15.f, StereoMode::Rising, 0.6f);
+       }},
+      {"Scanned Strings", "Motion",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Strings, 0.f, SourceId::Strings, 0.f);
+         r.inputs.scan.value = 0.5f;
+         r.inputs.scan_loop.value = ScanLoop::BackAndForth;
+         amp(r, 0.4f, 1.f, 1.f, 1.2f);
+         motion(r, 0.f, 0.f, 2, 12.f, StereoMode::Unison, 0.6f);
+       }},
+      {"Blur Steps", "Motion",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Partials, 0.f, SourceId::Partials, 0.f);
+         lfo(r, 1, ModTarget::FrameA, LfoShape::Random, 0.25f, 1.f);
+         r.inputs.blur.value = 0.4f;
+         amp(r, 0.01f, 1.f, 1.f, 1.f);
+         filter(r, FilterMode::Off, 8000.f);
+       }},
+      {"Spectral Tide", "Motion",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Bumps, 0.f, SourceId::Bumps, 0.f);
+         lfo(r, 1, ModTarget::FrameA, LfoShape::Sine, 8.f, 0.8f);
+         lfo(r, 2, ModTarget::Warp, LfoShape::Sine, 13.f, 0.15f);
+         motion(r, 0.f, 0.3f, 1, 15.f, StereoMode::Random, 1.f);
+         amp(r, 1.f, 1.f, 1.f, 3.f);
+       }},
+
+      // ---- textures ----
+      {"Air Organ", "Textures",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Drawbars, 0.3f, SourceId::Drawbars, 0.3f);
+         motion(r, 0.7f, 0.f);
+         formant(r, 0.5f, 0.f, 0.3f);
+         amp(r, 0.5f, 1.f, 1.f, 1.5f);
+         r.inputs.blur.value = 0.2f;
+         filter(r, FilterMode::Off, 8000.f);
+       }},
+      {"Metal Fog", "Textures",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Bell, 0.7f, SourceId::Bell, 0.7f);
+         harmonics(r, 256, 0.f, 0.f, 0.f, 0.3f, PhaseMode::Random);
+         motion(r, 0.4f, 0.5f, 1, 15.f, StereoMode::Random, 1.f);
+         r.inputs.blur.value = 1.2f;
+         amp(r, 1.5f, 1.f, 1.f, 4.f);
+       }},
+      {"Ghost Brass", "Textures",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Brass, 0.8f, SourceId::Brass, 0.8f);
+         motion(r, 0.6f, 0.f);
+         formant(r, 0.6f, 0.f, 0.4f);
+         amp(r, 1.f, 1.f, 0.8f, 2.f, 0.7f);
+         filter(r, FilterMode::LowPass, 2500.f, 0.1f);
+       }},
+      {"Comb Drone", "Textures",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Fm, 0.5f, SourceId::Fm, 0.5f);
+         // The comb's teeth on the harmonics of the note: Key Track 1
+         filter(r, FilterMode::Comb, 523.25f, 0.f, 60.f, 1.f, 0.f);
+         lfo(r, 1, ModTarget::Cutoff, LfoShape::Sine, 11.f, 0.06f);
+         amp(r, 2.f, 1.f, 1.f, 4.f);
+         motion(r, 0.05f, 0.15f, 1, 15.f, StereoMode::Rising, 0.7f);
+       }},
+  };
+
+  for(const auto& p : presets)
+  {
+    auto r = std::make_unique<PicoPlus>();
+    p.set(*r);
+    write(dir, p.name, p.category, *r, r->inputs.level);
   }
 }
 }
