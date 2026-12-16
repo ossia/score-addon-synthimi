@@ -1609,6 +1609,7 @@ void viceVersaPresets(const std::filesystem::path& root)
 // ---- PicoPlus ---------------------------------------------------------------
 namespace pp
 {
+using picoplus::Chord;
 using picoplus::ExprTarget;
 using picoplus::FilterMode;
 using picoplus::LfoShape;
@@ -1694,6 +1695,12 @@ void motion(PicoPlus& r, float noise, float shimmer, int unison = 1, float detun
   in.detune.value = detune;
   in.stereo.value = stereo;
   in.width.value = width;
+}
+
+void harmonize(PicoPlus& r, float amount, Chord chord)
+{
+  r.inputs.harmonize.value = amount;
+  r.inputs.chord.value = chord;
 }
 
 void transient(PicoPlus& r, float amount, float time)
@@ -1806,6 +1813,22 @@ void picoPlusPresets(const std::filesystem::path& root)
          motion(r, 0.1f, 0.2f, 2, 12.f, StereoMode::Unison, 0.7f);
          amp(r, 0.8f, 1.f, 1.f, 2.f);
        }},
+      {"Major Prism", "Pad",
+       [](PicoPlus& r) {
+         sources(r, SourceId::SineSaw, 1.f, SourceId::Strings, 0.5f, 0.3f);
+         harmonize(r, 0.9f, Chord::Major);
+         motion(r, 0.05f, 0.25f, 2, 8.f, StereoMode::Rising, 0.7f);
+         amp(r, 1.2f, 1.f, 1.f, 2.5f, 0.3f);
+         filter(r, FilterMode::LowPass, 6000.f, 0.1f);
+       }},
+      {"Reverse Bloom", "Pad",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Brass, 0.6f, SourceId::Organ, 0.5f, 0.4f);
+         r.inputs.strum.value = -1.5f;
+         amp(r, 0.3f, 1.f, 1.f, 2.f);
+         motion(r, 0.05f, 0.15f, 2, 10.f, StereoMode::Rising, 0.6f);
+         filter(r, FilterMode::LowPass, 7000.f, 0.15f);
+       }},
 
       // ---- bells: inharmonic, their upper partials dying first or last ----
       {"Risset Bell", "Bells",
@@ -1907,6 +1930,22 @@ void picoPlusPresets(const std::filesystem::path& root)
          amp(r, 0.001f, 1.5f, 0.f, 0.7f, 0.f, 0.5f);
          transient(r, 0.5f, 0.004f);
          filter(r, FilterMode::LowPass, 6000.f, 0.1f);
+       }},
+      {"Spectral Harp", "Pluck",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Plucked, 0.2f, SourceId::SineSaw, 1.f, 0.3f);
+         r.inputs.strum.value = 0.25f;
+         amp(r, 0.001f, 2.5f, 0.f, 1.2f, 0.f, 0.5f);
+         filter(r, FilterMode::LowPass, 9000.f, 0.1f);
+         motion(r, 0.f, 0.1f, 1, 15.f, StereoMode::Rising, 0.8f);
+       }},
+      {"Minor Glass", "Pluck",
+       [](PicoPlus& r) {
+         sources(r, SourceId::Glass, 0.5f, SourceId::Glass, 0.5f);
+         harmonize(r, 1.f, Chord::Minor7);
+         amp(r, 0.001f, 2.f, 0.f, 1.5f, 0.f, 0.6f);
+         transient(r, 0.3f, 0.004f);
+         filter(r, FilterMode::Off, 8000.f);
        }},
 
       // ---- basses ----
@@ -2057,6 +2096,16 @@ void picoPlusPresets(const std::filesystem::path& root)
          lfo(r, 2, ModTarget::Warp, LfoShape::Sine, 13.f, 0.15f);
          motion(r, 0.f, 0.3f, 1, 15.f, StereoMode::Random, 1.f);
          amp(r, 1.f, 1.f, 1.f, 3.f);
+       }},
+      {"Chord Tide", "Motion",
+       [](PicoPlus& r) {
+         sources(r, SourceId::SineSaw, 1.f, SourceId::Vowels, 0.3f, 0.3f);
+         harmonize(r, 0.4f, Chord::Sus4);
+         lfo(r, 1, ModTarget::Harmonize, LfoShape::Triangle, 6.f, 0.6f);
+         r.inputs.pressure_to.value = ExprTarget::Harmonize;
+         motion(r, 0.f, 0.2f, 2, 10.f, StereoMode::Unison, 0.8f);
+         amp(r, 0.6f, 1.f, 1.f, 2.f);
+         filter(r, FilterMode::LowPass, 5000.f, 0.15f);
        }},
 
       // ---- textures ----

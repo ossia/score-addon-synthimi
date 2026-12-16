@@ -9,7 +9,8 @@
  *
  *   sources A and B, read at their frames, morphed     (Dsp/Sources.hpp)
  *   -> Partials, Parity          on the harmonic's number
- *   -> the frequencies: pitch, Stiffness, Warp, the source's own deviations
+ *   -> the frequencies: pitch, Stiffness, Warp, the source's own deviations,
+ *      then Harmonize
  *   -> Tilt, Filter, Formant, and the band limit, in Hz  (Dsp/Shaping.hpp)
  *
  * kept from one period to the next while none of what it depends on moves
@@ -17,7 +18,7 @@
  *
  *   -> Blur: a one-pole on its target, at least kMinBlur
  *   -> its envelope: the Amp ADSR, its times scaled by Attack Tilt and Decay
- *      Tilt for its frequency
+ *      Tilt for its frequency, and started late by Strum for its number
  *   -> Noise: its amplitude modulated by narrowband noise (Loris' bandwidth
  *      enhancement, its mean power kept)
  *   -> Unison copies, detuned; Shimmer and Transient move each copy's
@@ -99,6 +100,7 @@ struct Params
   std::array<std::array<float, kDrawBars>, 2> draw{};
   float morph{0.f};
   float pitchKeep{0.3f};
+  float formantKeep{0.f};
   float scan{0.f};
   ScanLoop scanLoop{ScanLoop::Off};
 
@@ -107,6 +109,8 @@ struct Params
   float tilt{0.f};      // dB per octave
   float stiffness{0.f};
   float warp{0.f};
+  float harmonize{0.f};
+  Chord chord{Chord::Major};
   PhaseMode phase{PhaseMode::Aligned};
 
   FilterMode filter{FilterMode::LowPass};
@@ -121,6 +125,7 @@ struct Params
 
   float aA{0.005f}, aD{0.3f}, aS{0.8f}, aR{0.4f};
   float attackTilt{0.f}, decayTilt{0.f};
+  float strum{0.f}; // seconds: up from the fundamental, or down to it if negative
   float transient{0.f}, transientTime{0.03f};
   float blur{0.f};
   float sA{0.005f}, sD{0.4f}, sS{0.3f}, sR{0.4f};
@@ -161,6 +166,7 @@ struct Params
         v = sane(v, 0.f, 1.f, 0.f);
     morph = sane(morph, 0.f, 1.f, 0.f);
     pitchKeep = sane(pitchKeep, 0.f, 1.f, 0.3f);
+    formantKeep = sane(formantKeep, 0.f, 1.f, 0.f);
     scan = sane(scan, 0.f, 4.f, 0.f);
     scanLoop = saneEnum(scanLoop, kScanLoopCount);
     partials = std::clamp(partials, 1, kHarmonics);
@@ -168,6 +174,8 @@ struct Params
     tilt = sane(tilt, -12.f, 12.f, 0.f);
     stiffness = sane(stiffness, 0.f, 1.f, 0.f);
     warp = sane(warp, -1.f, 1.f, 0.f);
+    harmonize = sane(harmonize, 0.f, 1.f, 0.f);
+    chord = saneEnum(chord, kChordCount);
     phase = saneEnum(phase, kPhaseModeCount);
     filter = saneEnum(filter, kFilterModeCount);
     cutoff = sane(cutoff, 20.f, 20000.f, 8000.f);
@@ -184,6 +192,7 @@ struct Params
     aR = sane(aR, 0.f, 10.f, 0.4f);
     attackTilt = sane(attackTilt, -1.f, 1.f, 0.f);
     decayTilt = sane(decayTilt, -1.f, 1.f, 0.f);
+    strum = sane(strum, -4.f, 4.f, 0.f);
     transient = sane(transient, 0.f, 1.f, 0.f);
     transientTime = sane(transientTime, 0.002f, 0.3f, 0.03f);
     blur = sane(blur, 0.f, 4.f, 0.f);
@@ -235,6 +244,7 @@ struct ModAmounts
   float width{0.f};
   float noise{0.f};
   float shimmer{0.f};
+  float harmonize{0.f};
   float level{1.f};
 
   void add(ModTarget t, float depth, float v) noexcept
@@ -276,6 +286,9 @@ struct ModAmounts
       case ModTarget::Level:
         level *= 1.f - depth * 0.5f * (1.f - v);
         break;
+      case ModTarget::Harmonize:
+        harmonize += depth * v;
+        break;
     }
   }
 
@@ -303,6 +316,9 @@ struct ModAmounts
         break;
       case ExprTarget::Shimmer:
         shimmer += full * v;
+        break;
+      case ExprTarget::Harmonize:
+        harmonize += full * v;
         break;
     }
   }
@@ -358,11 +374,12 @@ public:
   struct HarmonicKey
   {
     float lf0{-1.f}, morph{0.f}, frameA{0.f}, frameB{0.f}, scanAge{0.f}, keep{0.f};
-    float parity{0.f}, tilt{0.f}, warp{0.f}, stiffness{0.f};
+    float formantKeep{0.f};
+    float parity{0.f}, tilt{0.f}, warp{0.f}, stiffness{0.f}, harmonize{0.f};
     float cutoff{0.f}, resonance{0.f}, slope{0.f};
     float vowel{0.f}, shift{0.f}, formant{0.f};
     float noise{0.f}, transient{0.f};
-    int bankA{-1}, bankB{-1}, partials{0}, filter{0}, harmonics{0}, scanLoop{0};
+    int bankA{-1}, bankB{-1}, partials{0}, filter{0}, harmonics{0}, scanLoop{0}, chord{0};
     std::uint32_t drawn{0};
     std::uint32_t analysis{0};
 
@@ -377,6 +394,8 @@ public:
     alignas(64) std::array<float, kSlots> omegaF{}; // what w was computed from
     alignas(64) std::array<float, kSlots> drift{};  // how far w turns past omega
     alignas(64) std::array<float, kSlots> env{}, atk{}, dmul{}, rmul{};
+    //! Strum: the seconds each sine still waits before its envelope moves
+    alignas(64) std::array<float, kSlots> wait{};
     alignas(64) std::array<float, kSlots> blur{};
     alignas(64) std::array<float, kSlots> noise{};
     alignas(64) std::array<std::uint32_t, kSlots> noiseRng{};
@@ -394,6 +413,12 @@ public:
     alignas(64) std::array<float, kHarmonics> ratioH{};
     //! Noise's two factors: sqrt(1 - k), and sqrt(2 k) times the noise's gain
     alignas(64) std::array<float, kHarmonics> steadyH{}, noisyH{};
+    //! Harmonize's offsets, and what they were computed from: the octaves
+    //! each harmonic was from n f0 before it. Kept while those stay: they do
+    //! not depend on the pitch
+    alignas(64) std::array<float, kHarmonics> harmIn{}, harmOff{};
+    float harmAmount{-1.f};
+    Chord harmChord{Chord::Major};
     HarmonicKey key{};
     int top{0};
     float relSum{0.f}; // a checksum of relH
@@ -448,6 +473,8 @@ public:
     //! The envelope times its multipliers were computed for
     std::array<float, 7> envKey{-1.f, -1.f, -1.f, -1.f, -1.f, -1.f, -1.f};
     float lastF0{0.f};
+    //! The longest Strum wait still running, seconds
+    float strumLeft{0.f};
 
     [[nodiscard]] bool gate() const noexcept { return held || sustained; }
   };
@@ -776,8 +803,42 @@ private:
       for(auto& a : b.atk)
         a = 1.f; // set to its step at the next control period
     }
+    startStrum(i, p);
     if(tickLeft > 0)
       controlVoice(i, p, tick(p, tickLeft), fresh);
+  }
+
+  /*! Strum: when each sine starts its attack. Spread over the octaves of
+   *  the partials the note can sound, from the fundamental up, or from the
+   *  top down; every unison copy of a partial with it. Until then, its
+   *  envelope does not move: a new note's partial stays silent, a played
+   *  one where it is.
+   */
+  void startStrum(int i, const Params& p) noexcept
+  {
+    auto& v = voice(i);
+    auto& b = bank(i);
+    const int used = v.copies * v.harmonics;
+    if(p.strum == 0.f)
+    {
+      std::fill_n(b.wait.begin(), used, 0.f);
+      v.strumLeft = 0.f;
+      return;
+    }
+    const double f0 = mtof(v.target + 12. * p.octave + 0.01 * p.tune);
+    const int sounding = std::clamp(
+        std::min(p.partials, int(double(band.hi) / std::max(f0, 1.))), 2, v.harmonics);
+    const float octaves = std::log2(float(sounding));
+    const float time = std::abs(p.strum);
+    const bool up = p.strum > 0.f;
+    const auto& tab = tables();
+    for(int u = 0; u < v.copies; u++)
+      for(int k = 0; k < v.harmonics; k++)
+      {
+        const float at = std::min(tab.log2n[std::size_t(k)] / octaves, 1.f);
+        b.wait[std::size_t(u * v.harmonics + k)] = time * (up ? at : 1.f - at);
+      }
+    v.strumLeft = time;
   }
 
   void releaseVoice(Voice& v) noexcept
@@ -1061,7 +1122,7 @@ private:
   }
 
   //! A source's spectrum for a voice, `t` seconds into its note
-  void readSource(int s, const Params& p, float framePos, double t, Spec& out) noexcept
+  void readSource(int s, const Params& p, float framePos, double t, float lf0, Spec& out) noexcept
   {
     const auto& sp = p.src[std::size_t(s)];
     switch(sp.bank)
@@ -1077,7 +1138,7 @@ private:
         if(const Analysis* an = analysis[std::size_t(s)]; an && an->frames > 0)
         {
           const float pos = scanned(framePos, p.scan, t, an->duration(), p.scanLoop);
-          read(*an, pos, p.pitchKeep, out);
+          read(*an, pos, p.pitchKeep, p.formantKeep, lf0, out);
           return;
         }
         // Until a file is analysed: a saw
@@ -1160,6 +1221,7 @@ private:
     const float width = std::clamp(p.width + mod.width, 0.f, 1.f);
     const float noiseAmt = std::clamp(p.noise + mod.noise, 0.f, 1.f);
     const float shimmer = std::clamp(p.shimmer + mod.shimmer, 0.f, 1.f);
+    const float harmonize = std::clamp(p.harmonize + mod.harmonize, 0.f, 1.f);
     const float B = float(synthimi::inharmonicity(p.stiffness, f0));
     const float cutSemis = 12.f * std::log2(p.cutoff) + p.keyTrack * (float(v.pitch) - 60.f)
                            + p.velCutoff * (v.velocity - 1.f) + p.envCutoff * specEnv
@@ -1186,9 +1248,12 @@ private:
     key.frameB = fb;
     key.scanAge = p.scan > 0.f ? float(v.age) : 0.f;
     key.keep = p.pitchKeep;
+    key.formantKeep = p.formantKeep;
     key.parity = p.parity;
     key.tilt = tilt;
     key.warp = warp;
+    key.harmonize = harmonize;
+    key.chord = int(p.chord);
     key.stiffness = p.stiffness;
     key.cutoff = cutoffHz;
     key.resonance = resonance;
@@ -1216,9 +1281,9 @@ private:
     // ---- the sources, morphed ----
     {
       if(morph < 1.f)
-        readSource(0, p, fa, v.age, specA);
+        readSource(0, p, fa, v.age, lf0, specA);
       if(morph > 0.f)
-        readSource(1, p, fb, v.age, specB);
+        readSource(1, p, fb, v.age, lf0, specB);
       if(morph > 0.f && morph < 1.f)
       {
         for(int n = 0; n < kHarmonics; n++)
@@ -1245,7 +1310,10 @@ private:
     const float bandFrom = std::log2(band.lo);
     const float lowFrom = std::log2(20.f);
     //! Every partial exactly at n f0: no octave offset to compute
-    b.harmonic = !sp.inharmonic && warpExp == 1.f && !(B > 0.f);
+    b.harmonic = !sp.inharmonic && warpExp == 1.f && !(B > 0.f) && !(harmonize > 0.f);
+    const bool sameHarmonizer = b.harmAmount == harmonize && b.harmChord == p.chord;
+    const auto harmonizer = harmonize > 0.f ? shaping::Harmonizer::make(p.chord, harmonize)
+                                            : shaping::Harmonizer{};
     b.anyNoise = noiseAmt > 0.f || transient || sp.noisy;
     const bool harmonic = b.harmonic;
     const bool anyNoise = b.anyNoise;
@@ -1265,6 +1333,19 @@ private:
           rel += (warpExp - 1.f) * ln;
         if(B > 0.f)
           rel += 0.5f * (kfr::log2(1.f + B * nv * nv) - bTerm);
+        if(harmonize > 0.f)
+        {
+          const vf was = kfr::read<kW, true>(b.harmIn.data() + n0);
+          if(sameHarmonizer && kfr::hmax(kfr::abs(rel - was)) == 0.f)
+            rel += kfr::read<kW, true>(b.harmOff.data() + n0);
+          else
+          {
+            const vf off = harmonizer.offset(ln + rel);
+            kfr::write<true>(b.harmIn.data() + n0, rel);
+            kfr::write<true>(b.harmOff.data() + n0, off);
+            rel += off;
+          }
+        }
       }
       kfr::write<true>(b.relH.data() + n0, rel);
       relSum += kfr::hadd(rel * nv);
@@ -1322,6 +1403,8 @@ private:
     }
     b.top = top;
     b.relSum = relSum;
+    b.harmAmount = harmonize > 0.f ? harmonize : -1.f;
+    b.harmChord = p.chord;
     }
 
     // ---- the envelopes' rates, when their times or the partials moved ----
@@ -1359,6 +1442,9 @@ private:
     const float invN = 1.f / nf;
     const float detune = p.detune;
     const bool moves = shimmer > 0.f || transient;
+    const bool strumming = v.strumLeft > 0.f && !released;
+    const float waited = float(t.dt);
+    v.strumLeft = std::max(0.f, v.strumLeft - waited);
     //! Each sine's frequency is n f0 exactly
     const bool exact = b.harmonic && copies == 1 && !moves;
     for(int u = 0; u < copies; u++)
@@ -1436,8 +1522,19 @@ private:
           const vf up = kfr::min(e + atk, vf(1.f));
           const vf down
               = sustain + (e - sustain) * kfr::read<kW, true>(b.dmul.data() + s0);
-          e = kfr::select(atk > 0.f, up, down);
-          atk = kfr::select(up >= 1.f, vf(0.f), atk);
+          vf next = kfr::select(atk > 0.f, up, down);
+          vf nextAtk = kfr::select(up >= 1.f, vf(0.f), atk);
+          if(strumming)
+          {
+            // Strum: a sine still waiting keeps its envelope as it is
+            const vf w = kfr::read<kW, true>(b.wait.data() + s0);
+            const auto waiting = w > 0.f;
+            next = kfr::select(waiting, e, next);
+            nextAtk = kfr::select(waiting, atk, nextAtk);
+            kfr::write<true>(b.wait.data() + s0, kfr::max(w - waited, vf(0.f)));
+          }
+          e = next;
+          atk = nextAtk;
         }
         kfr::write<true>(b.env.data() + s0, e);
         kfr::write<true>(b.atk.data() + s0, atk);

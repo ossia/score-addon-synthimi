@@ -187,6 +187,11 @@ TEST_CASE("Nothing allocates after prepare, from the first note", "[picoplus][ro
   p.lfos[1].shape = LfoShape::Random;
   p.pressureTo = ExprTarget::Morph;
   p.cc74To = ExprTarget::Noise;
+  p.lfos[2].target = ModTarget::Harmonize;
+  p.harmonize = 0.5f;
+  p.chord = Chord::Minor7;
+  p.strum = 0.3f;
+  p.formantKeep = 1.f;
   p.sanitize();
   const auto analysis = handmade(50, {{1, 0.5f}, {2, 0.3f}, {5, 0.1f}});
 
@@ -1390,7 +1395,8 @@ TEST_CASE("Any input is safe, and every voice ends", "[picoplus][robustness]")
                        &p.cutoff, &p.resonance, &p.slope, &p.vowel, &p.formantShift, &p.formant,
                        &p.aA, &p.aD, &p.aS, &p.aR, &p.attackTilt, &p.decayTilt, &p.transient,
                        &p.transientTime, &p.blur, &p.noise, &p.shimmer, &p.detune, &p.width,
-                       &p.glide, &p.level, &p.src[0].frame, &p.src[1].frame};
+                       &p.glide, &p.level, &p.src[0].frame, &p.src[1].frame,
+                       &p.formantKeep, &p.harmonize, &p.strum};
     for(float* f : fields)
       *f = round % 2 ? bad[std::size_t(rng() % 5)] : any(rng);
     p.src[0].bank = SourceId(int(rng() % 64) - 16);
@@ -1398,6 +1404,7 @@ TEST_CASE("Any input is safe, and every voice ends", "[picoplus][robustness]")
     p.filter = FilterMode(int(rng() % 20) - 5);
     p.stereo = StereoMode(int(rng() % 20) - 5);
     p.phase = PhaseMode(int(rng() % 20) - 5);
+    p.chord = Chord(int(rng() % 30) - 5);
     p.unison = int(rng() % 20) - 5;
     p.partials = int(rng() % 1000) - 100;
     p.voices = int(rng() % 40) - 5;
@@ -1527,6 +1534,241 @@ TEST_CASE("Unconnected, the processor counts nothing", "[picoplus][ui]")
   delete[] proc->outputs.audio.samples;
 }
 
+TEST_CASE("Formant Keep leaves a sample's formant where it is in Hz", "[picoplus][analysis]")
+{
+  // A file at 220 Hz (handmade's root, 57) whose harmonics follow one
+  // formant at 1100 Hz, its fifth harmonic: a third of an octave wide
+  auto envelope = [](double hz) {
+    const double o = std::log2(hz / 1100.);
+    return std::exp(-o * o / (2. * 0.3 * 0.3));
+  };
+  auto an = handmade(100, {});
+  for(int f = 0; f < an->frames; f++)
+    for(int h = 1; h <= 40; h++)
+      an->amp[std::size_t(f) * kHarmonics + std::size_t(h - 1)] = float(0.3 * envelope(220. * h));
+
+  struct Heard
+  {
+    std::vector<float> x;
+    double f0;
+    double at(double hz) const { return level(x, hz, 48000., 9600, 9600); }
+    double rms() const
+    {
+      double e = 0.;
+      for(std::size_t i = 9600; i < 19200; i++)
+        e += double(x[i]) * x[i];
+      return std::sqrt(e / 9600.);
+    }
+  };
+  auto play = [&](int note, float keep) {
+    auto p = plain(SourceId::Sample, 0.f);
+    p.pitchKeep = 0.f;
+    p.formantKeep = keep;
+    Rig rig;
+    rig.s->setAnalysis(0, an.get());
+    rig.on(note, 100, p);
+    return Heard{rig.run(0.5, p), 440. * std::exp2((note - 69) / 12.)};
+  };
+
+  // At its root, Formant Keep changes nothing
+  {
+    const auto off = play(57, 0.f), on = play(57, 1.f);
+    for(int h : {1, 3, 5, 8})
+      CHECK(db(on.at(220. * h)) == Catch::Approx(db(off.at(220. * h))).margin(0.05));
+  }
+  // An octave up, then down: off, the formant moves with the note; on, it
+  // stays at 1100 Hz, each partial at the file's level there, and the
+  // loudness the same
+  for(int note : {69, 45})
+  {
+    const auto off = play(note, 0.f), on = play(note, 1.f);
+    const double f0 = on.f0;
+    int loudestOff = 1, loudestOn = 1;
+    for(int n = 1; n <= 20; n++)
+    {
+      if(off.at(f0 * n) > off.at(f0 * loudestOff))
+        loudestOff = n;
+      if(on.at(f0 * n) > on.at(f0 * loudestOn))
+        loudestOn = n;
+    }
+    INFO("note " << note << ": loudest partial off " << loudestOff * f0 << " Hz, on "
+                 << loudestOn * f0 << " Hz");
+    CHECK(loudestOff == 5);
+    CHECK(std::abs(std::log2(loudestOn * f0 / 1100.)) < 0.3);
+    // Each partial on the file's envelope, between its harmonics
+    for(int n = std::max(1, loudestOn - 2); n <= loudestOn + 2; n++)
+    {
+      const double x = n * f0 / 220.;
+      const int j = int(x);
+      const double t = x - j;
+      const double want = (1. - t) * envelope(220. * j) + t * envelope(220. * (j + 1));
+      const double wantLoudest = envelope(220. * loudestOn * f0 / 220.);
+      INFO("partial " << n);
+      CHECK(db(on.at(f0 * n) / on.at(f0 * loudestOn))
+            == Catch::Approx(db(want / wantLoudest)).margin(0.3));
+    }
+    CHECK(db(on.rms() / off.rms()) == Catch::Approx(0.).margin(1.5));
+  }
+}
+
+TEST_CASE("A resynthesised pluck starts when it does", "[picoplus][analysis]")
+{
+  const double fs = 48000.;
+  // 0.4 s of silence, then A2 at once, decaying
+  const double onset = 0.4;
+  const std::size_t len = std::size_t(1.5 * fs);
+  std::vector<float> x(len, 0.f);
+  for(std::size_t i = std::size_t(onset * fs); i < len; i++)
+  {
+    const double t = double(i) / fs - onset;
+    double v = 0.;
+    for(int h = 1; h <= 12; h++)
+      v += (1. / h) * std::sin(2. * kPiD * 110. * h * t);
+    x[i] = float(0.3 * v * std::exp(-t / 0.5));
+  }
+  const auto an = analyse(x, fs, -1);
+  REQUIRE(an);
+  CHECK(an->root == 45);
+  auto power = [&](int fr) {
+    double e = 0.;
+    for(int h = 0; h < kHarmonics; h++)
+    {
+      const double v = an->amp[std::size_t(fr) * kHarmonics + std::size_t(h)];
+      e += v * v;
+    }
+    return e;
+  };
+  double peak = 0.;
+  for(int f = 0; f < an->frames; f++)
+    peak = std::max(peak, power(f));
+  const int at = int(std::lround(onset / an->hop));
+  // Its window is 85 ms long: without the envelope, 20 ms before the attack
+  // the frame already held a tenth of it
+  INFO("20 ms before: " << 10. * std::log10(power(at - 2) / peak) << " dB; 10 ms after: "
+                        << 10. * std::log10(power(at + 1) / peak) << " dB");
+  CHECK(power(at - 2) < peak * 1e-3);
+  CHECK(power(at + 1) > peak * 0.5);
+  // The decay after it as it was: 50 ms and 300 ms in, at e^(-2t / 0.5)
+  CHECK(10. * std::log10(power(at + 30) / power(at + 5))
+        == Catch::Approx(10. * std::log10(std::exp(-2. * 0.25 / 0.5))).margin(0.5));
+
+  // Played back: silent until the attack, then there
+  auto p = plain(SourceId::Sample, 0.f);
+  p.scan = 1.f;
+  Rig rig;
+  rig.s->setAnalysis(0, an.get());
+  rig.on(45, 100, p);
+  const auto y = rig.run(0.6, p);
+  auto rms = [&](double from) {
+    double e = 0.;
+    const auto a = std::size_t(from * fs);
+    for(std::size_t i = a; i < a + 480; i++)
+      e += double(y[i]) * y[i];
+    return std::sqrt(e / 480.);
+  };
+  INFO("played: " << db(rms(onset - 0.02) / rms(onset + 0.02)) << " dB before");
+  CHECK(db(rms(onset - 0.02) / rms(onset + 0.02)) < -30.);
+}
+
+TEST_CASE("Harmonize draws the partials onto the chord, continuously", "[picoplus][harmonize]")
+{
+  // The law: at 1, every partial on a note of the chord; at 0, where it was
+  auto semis = [](float oct, Chord c, float amount) {
+    vf o = vf(oct);
+    return 12.f * (oct + shaping::Harmonizer::make(c, amount).offset(o)[0]);
+  };
+  for(int n = 1; n <= 32; n++)
+  {
+    const float oct = std::log2(float(n));
+    CHECK(std::abs(semis(oct, Chord::Major, 0.f) - 12.f * oct) < 1e-3f);
+    const float s = semis(oct, Chord::Major, 1.f);
+    const float pc = s - 12.f * std::floor(s / 12.f + 1e-4f);
+    // Within a tenth of a semitone of 0, 4 or 7; unless the partial was
+    // half way between two of them
+    const float was = 12.f * oct - 12.f * std::floor(oct);
+    const bool between = std::abs(was - 2.f) < 0.3f || std::abs(was - 5.5f) < 0.3f
+                         || std::abs(was - 9.5f) < 0.3f;
+    INFO("partial " << n << " to " << pc);
+    if(!between)
+      CHECK(std::min({std::abs(pc), std::abs(pc - 4.f), std::abs(pc - 7.f), std::abs(pc - 12.f)})
+            < 0.1f);
+  }
+  // A sweep glides: no jump between two close places
+  for(float amount : {0.5f, 0.9f})
+  {
+    float last = semis(0.f, Chord::Minor7, amount), worst = 0.f;
+    for(int i = 1; i <= 4000; i++)
+    {
+      const float s = semis(float(i) / 2000.f, Chord::Minor7, amount);
+      worst = std::max(worst, std::abs(s - last));
+      last = s;
+    }
+    INFO("amount " << amount << ": " << worst << " semitones in a 2000th of an octave");
+    CHECK(worst < 0.2f);
+  }
+
+  // Played: C3's partials on C, E and G, or C, E flat and G
+  const double fs = 48000.;
+  for(auto [chord, third] : {std::pair{Chord::Major, 28}, std::pair{Chord::Minor, 27}})
+  {
+    auto p = drawn({1, 2, 3, 4, 5, 6, 8});
+    p.harmonize = 1.f;
+    p.chord = chord;
+    Rig rig;
+    rig.on(48, 100, p);
+    rig.run(0.2, p);
+    const auto x = rig.run(1.0, p);
+    const double f0 = 440. * std::exp2((48 - 69) / 12.);
+    const std::pair<int, int> want[] = {{1, 0}, {2, 12}, {3, 19}, {4, 24}, {5, third}, {6, 31}, {8, 36}};
+    for(auto [n, s] : want)
+    {
+      const double hz = f0 * std::exp2(s / 12.);
+      const double got = measureFrequency(x, hz, fs);
+      INFO("partial " << n << ": " << got << " Hz, want " << hz);
+      CHECK(std::abs(1200. * std::log2(got / hz)) < 2.);
+      CHECK(level(x, hz, fs, 0, 9600) > 0.05);
+    }
+  }
+}
+
+TEST_CASE("Strum starts the partials one after another, up or down", "[picoplus][envelope]")
+{
+  const double fs = 48000.;
+  // At 110 Hz, the partials sound up to 181: 7.5 octaves the strum spreads
+  // over, the 16th 4 of them up
+  const double octaves = std::log2(181.);
+  for(float strum : {0.4f, -0.4f})
+  {
+    auto p = drawn({1, 16});
+    p.strum = strum;
+    Rig rig;
+    rig.on(45, 100, p);
+    const auto x = rig.run(0.7, p);
+    auto start = [&](double hz) {
+      const std::size_t n = 480;
+      const double final_ = level(x, hz, fs, x.size() - 4800, 4800);
+      for(std::size_t from = 0; from + n < x.size(); from += 48)
+        if(level(x, hz, fs, from, n) >= final_ * 0.5)
+          return (double(from) + n * 0.5) / fs;
+      return 1e9;
+    };
+    const double up = 4. / octaves;
+    const double want1 = strum > 0.f ? 0. : 0.4, want16 = strum > 0.f ? 0.4 * up : 0.4 * (1. - up);
+    const double t1 = start(110.), t16 = start(1760.);
+    INFO("strum " << strum << ": the 1st at " << t1 << " s, the 16th at " << t16 << " s");
+    CHECK(t1 == Catch::Approx(want1).margin(0.012));
+    CHECK(t16 == Catch::Approx(want16).margin(0.012));
+  }
+  // No strum, no wait
+  {
+    auto p = drawn({1, 16});
+    Rig rig;
+    rig.on(45, 100, p);
+    const auto x = rig.run(0.05, p);
+    CHECK(level(x, 1760., fs, 960, 960) > 0.1);
+  }
+}
+
 TEST_CASE("PicoPlus's cost", "[picoplus][.bench]")
 {
   auto bench = [](const char* what, Params p, int count, int first, int step) {
@@ -1555,4 +1797,12 @@ TEST_CASE("PicoPlus's cost", "[picoplus][.bench]")
   worst.lfos[0] = {ModTarget::Pitch, LfoShape::Sine, 0.2f, 0.2f, 0.f, 0.f};
   worst.sanitize();
   bench("16 voices of 512 sines from C1, unison, shimmer, noise, vibrato", worst, 16, 24, 1);
+  // Harmonize moves every partial, and the vibrato makes it recomputed
+  // every period; Strum makes every note wait
+  auto harmonized = worst;
+  harmonized.harmonize = 0.8f;
+  harmonized.chord = Chord::Minor7;
+  harmonized.strum = 0.5f;
+  harmonized.sanitize();
+  bench("the same, harmonized and strummed", harmonized, 16, 24, 1);
 }

@@ -444,11 +444,23 @@ analysed on score's thread pool, never on the audio thread:
 - Every 10 ms, the fundamental is followed within a semitone.
 - For each harmonic, the analysis keeps its level, its distance from n times
   the root, and how noisy the band around it is.
+- Each 10 ms frame is at the file's loudness right there, measured over whole
+  periods: a pluck or a mallet starts when it does, at once, rather than
+  fading in over the analysis window.
 
 The analysis reads up to 30 s. The file plays at any pitch and keeps its
 timing. **Pitch Keep** scales the measured distances:
 - At 0, the file plays perfectly harmonic.
 - At 1, it plays its own vibrato and inharmonicity.
+
+**Formant Keep** decides what moves when a note is not the file's root:
+- At 0, the n-th partial plays the file's n-th harmonic, so the whole
+  spectrum moves with the note: a voice played an octave up turns into a
+  chipmunk.
+- At 1, each partial plays the file's level at its own frequency, between
+  the file's harmonics. The formants stay where they are in Hz, so the voice
+  keeps its vowel and the cello its body across the keyboard, at the same
+  loudness.
 
 The noisiness feeds Noise, so breath and bow noise survive.
 
@@ -472,6 +484,12 @@ into a choir. Both files are at the same level, as every bank's frames are.
   Cordito's law.
 - **Warp** places the n-th partial at n^(1 + Warp/2) f0: compressed below 0,
   stretched above.
+- **Harmonize** draws every partial towards the nearest note of a **Chord**
+  above the played one, in any octave: Octaves, Fifths, Major, Minor, Sus4,
+  Maj7, Min7, Dom7, Pentatonic, Whole Tone or Diminished. At 1, a single key
+  sounds a chord-coloured spectrum; between 0 and 1, partials glide towards
+  their notes without ever jumping, so Harmonize can be swept, by an LFO or
+  by pressure.
 
 **Phase** sets the phases at note-on:
 - **Aligned**: sine phase. The note starts at 0, the waveform is the
@@ -498,6 +516,10 @@ folded over.
   - Decay Tilt above 0 is a pluck, a mallet or a piano: the upper partials
     die first. Below 0, they ring longer, as glass and metal.
   - Attack Tilt above 0 is a brass bloom.
+- **Strum** starts the partials one after another over its time, evenly in
+  pitch: from the fundamental up, or from the top down when negative. A harp
+  glissando in a single note, a reversed swell. Every unison copy of a
+  partial starts with it.
 - **Blur** smooths each partial's level in time. A jump of the spectrum (a
   frame, the filter, a morph) becomes a glide, and a staccato change leaves a
   tail. Every change is smoothed over at least 2 ms, so a jump never clicks.
@@ -522,9 +544,9 @@ folded over.
 
 **Modulation and play.**
 - Four LFOs per voice, as Cordito's and ViceVersa's: Pitch, Morph, Frame A
-  or B, Cutoff, Resonance, Warp, Vowel, Tilt, Width or Level.
-- **Pressure To** and **CC74 To**: Morph, Cutoff, Vowel, Frame A, Noise or
-  Shimmer.
+  or B, Cutoff, Resonance, Warp, Vowel, Tilt, Width, Level or Harmonize.
+- **Pressure To** and **CC74 To**: Morph, Cutoff, Vowel, Frame A, Noise,
+  Shimmer or Harmonize.
 - Bend, pressure and CC 74 are read per MIDI channel (MPE). The mod wheel is a
   vibrato and CC 64 the pedal. Poly, Mono or Legato, with Glide.
 
@@ -570,23 +592,24 @@ eight-lane operation in two.
 
 ### PicoPlus presets
 
-The default package's `Presets/PicoPlus` collection holds 38 presets. Levels
+The default package's `Presets/PicoPlus` collection holds 43 presets. Levels
 are matched by measurement. None needs a sound file.
 
 | Category | Presets |
 | --- | --- |
-| Pad | Prism Choir, Glass Horizon, Slow Bloom, Breathing Organ, Shimmer Field, Vowel Drift |
+| Pad | Prism Choir, Glass Horizon, Slow Bloom, Breathing Organ, Shimmer Field, Vowel Drift, Major Prism, Reverse Bloom |
 | Bells | Risset Bell, Tubular Air, Gamelan Warp, Frozen Chime |
 | Keys | Drawbar Nine, Additive EP, Hammered Glass, Toy Clock |
-| Pluck | Harp Light, Kalimba Fold, Comb Pluck, Koto Steel |
+| Pluck | Harp Light, Kalimba Fold, Comb Pluck, Koto Steel, Spectral Harp, Minor Glass |
 | Bass | Sine Stack Bass, Odd Bass, Formant Bass |
 | Lead | Unison Saw, Brass Bloom, Whistle Reso, Glass Lead, Drawn Flute, Drawn Clarinet |
 | Vocal | Choir Ah-Oh, Breath Voice, Talking Partials |
-| Motion | Phaser Rain, Scanned Strings, Blur Steps, Spectral Tide |
+| Motion | Phaser Rain, Scanned Strings, Blur Steps, Spectral Tide, Chord Tide |
 | Textures | Air Organ, Metal Fog, Ghost Brass, Comb Drone |
 
-Presets store their values by port index: PicoPlus's ports must only ever be
-appended to, and its enumerations likewise.
+Presets store their values by port index. Until PicoPlus's first release,
+its ports go where they belong and the presets are regenerated; after it,
+its ports and its enumerations may only be appended to.
 
 ### Regenerating the presets
 

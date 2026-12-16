@@ -16,7 +16,11 @@
  *    a third of f0 of n f0, refined by a parabola on the log magnitude (its
  *    level and frequency); and its noisiness, the share of the energy within
  *    half f0 of it that is not in the peak's main lobe.
- * 4. The loudest frame at kSpectrumPower: the others keep their level, so the
+ * 4. Each frame's levels scaled to the file's power at its centre, over
+ *    whole periods about a hop long: the window, eight periods or more,
+ *    would spread an attack over tens of milliseconds before it as much as
+ *    after.
+ * 5. The loudest frame at kSpectrumPower: the others keep their level, so the
  *    sound keeps its attack and its decay.
  */
 

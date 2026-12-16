@@ -37,6 +37,7 @@ static_assert(avnd::enum_names<StereoMode>().size() == kStereoModeCount);
 static_assert(avnd::enum_names<ModTarget>().size() == kModTargetCount);
 static_assert(avnd::enum_names<ExprTarget>().size() == kExprTargetCount);
 static_assert(avnd::enum_names<PlayMode>().size() == kPlayModeCount);
+static_assert(avnd::enum_names<Chord>().size() == kChordCount);
 #endif
 
 consteval halp::look small_knob_as(std::string_view name)
@@ -71,9 +72,12 @@ inline constexpr std::array<std::string_view, kLfoShapeCount> kLfoShapeLabels{
     "Triangle", "Sine", "Square", "Saw Up", "Saw Down", "Random"};
 inline constexpr std::array<std::string_view, kModTargetCount> kModTargetLabels{
     "Off",       "Pitch", "Morph", "Frame A", "Frame B", "Cutoff",
-    "Resonance", "Warp",  "Vowel", "Tilt",    "Width",   "Level"};
+    "Resonance", "Warp",  "Vowel", "Tilt",    "Width",   "Level", "Harmonize"};
 inline constexpr std::array<std::string_view, kExprTargetCount> kExprLabels{
-    "Off", "Morph", "Cutoff", "Vowel", "Frame A", "Noise", "Shimmer"};
+    "Off", "Morph", "Cutoff", "Vowel", "Frame A", "Noise", "Shimmer", "Harmonize"};
+inline constexpr std::array<std::string_view, kChordCount> kChordLabels{
+    "Octaves", "Fifths",  "Major",      "Minor",      "Sus4",      "Maj7",
+    "Min7",    "Dom7",    "Pentatonic", "Whole Tone", "Diminished"};
 inline constexpr std::array<std::string_view, kPlayModeCount> kPlayModeLabels{
     "Poly", "Mono", "Legato"};
 
@@ -201,6 +205,7 @@ public:
       void update(auto& p) { p.rootChanged(1); }
     } root_b;
     halp::knob_f32<"Pitch Keep", halp::range{0., 1., 0.3}> pitch_keep;
+    halp::knob_f32<"Formant Keep", halp::range{0., 1., 0.}> formant_keep;
     halp::knob_f32<"Scan", halp::range{0., 4., 0.}> scan;
     PICOPLUS_COMBO("Scan Loop", ScanLoop, kScanLoopLabels, ScanLoop::Off) scan_loop;
 
@@ -210,6 +215,8 @@ public:
     halp::knob_f32<"Tilt", halp::range{-12., 12., 0.}> tilt;
     halp::knob_f32<"Stiffness", halp::range{0., 1., 0.}> stiffness;
     halp::knob_f32<"Warp", halp::range{-1., 1., 0.}> warp;
+    halp::knob_f32<"Harmonize", halp::range{0., 1., 0.}> harmonize;
+    PICOPLUS_COMBO("Chord", Chord, kChordLabels, Chord::Major) chord;
     PICOPLUS_COMBO("Phase", PhaseMode, kPhaseLabels, PhaseMode::Aligned) phase;
 
     // ---- the filter and the formant ----
@@ -233,6 +240,8 @@ public:
     halp::time_chooser<"Amp Release", halp::range{0., 10., 0.4}> a_release;
     halp::knob_f32<"Attack Tilt", halp::range{-1., 1., 0.}> attack_tilt;
     halp::knob_f32<"Decay Tilt", halp::range{-1., 1., 0.}> decay_tilt;
+    // Seconds; negative, from the top down
+    halp::knob_f32<"Strum", halp::range{-4., 4., 0.}> strum;
     halp::knob_f32<"Transient", halp::range{0., 1., 0.}> transient;
     halp::time_chooser<"Transient Time", halp::range{0.002, 0.3, 0.03}> transient_time;
     halp::time_chooser<"Blur", halp::range{0., 4., 0.}> blur;
@@ -497,6 +506,7 @@ public:
     bars(in.b_draw.value, p.draw[1]);
     p.morph = in.morph.value;
     p.pitchKeep = in.pitch_keep.value;
+    p.formantKeep = in.formant_keep.value;
     p.scan = in.scan.value;
     p.scanLoop = in.scan_loop.value;
     p.partials = in.partials.value;
@@ -504,6 +514,8 @@ public:
     p.tilt = in.tilt.value;
     p.stiffness = in.stiffness.value;
     p.warp = in.warp.value;
+    p.harmonize = in.harmonize.value;
+    p.chord = in.chord.value;
     p.phase = in.phase.value;
     p.filter = in.filter.value;
     p.cutoff = in.cutoff.value;
@@ -520,6 +532,7 @@ public:
     p.aR = in.a_release.value;
     p.attackTilt = in.attack_tilt.value;
     p.decayTilt = in.decay_tilt.value;
+    p.strum = in.strum.value;
     p.transient = in.transient.value;
     p.transientTime = in.transient_time.value;
     p.blur = in.blur.value;
@@ -699,6 +712,8 @@ public:
         halp::control<&ins::tilt, small_knob_as("Tilt")> tilt;
         halp::control<&ins::stiffness, small_knob_as("Stiffness")> stiffness;
         halp::control<&ins::warp, small_knob_as("Warp")> warp;
+        halp::control<&ins::harmonize, small_knob_as("Harmonize")> harmonize;
+        halp::control<&ins::chord, dropdown_as("Chord")> chord;
         halp::control<&ins::phase, dropdown_as("Phase")> phase;
         halp::control<&ins::filter, dropdown_as("Filter")> filter;
         halp::control<&ins::cutoff, small_knob_as("Cutoff")> cutoff;
@@ -717,13 +732,14 @@ public:
         halp_meta(name, "Envelopes")
         halp_meta(layout, halp::layouts::grid)
         halp_meta(alignment, halp::alignments::center)
-        halp_meta(columns, 7)
+        halp_meta(columns, 8)
         halp::control<&ins::a_attack, small_knob_as("Attack")> a;
         halp::control<&ins::a_decay, small_knob_as("Decay")> d;
         halp::control<&ins::a_sustain, small_knob_as("Sustain")> s;
         halp::control<&ins::a_release, small_knob_as("Release")> r;
         halp::control<&ins::attack_tilt, small_knob_as("Atk Tilt")> at;
         halp::control<&ins::decay_tilt, small_knob_as("Dec Tilt")> dt;
+        halp::control<&ins::strum, small_knob_as("Strum")> strum;
         halp::control<&ins::blur, small_knob_as("Blur")> blur;
         halp::control<&ins::s_attack, small_knob_as("Spec A")> sa;
         halp::control<&ins::s_decay, small_knob_as("Spec D")> sd;
@@ -805,6 +821,7 @@ public:
         halp::item<&ins::sample_b> sample_b;
         halp::item<&ins::root_b> root_b;
         halp::control<&ins::pitch_keep, small_knob_as("Pitch Keep")> keep;
+        halp::control<&ins::formant_keep, small_knob_as("Formant Keep")> formant_keep;
       } sample;
     } bottom;
 
@@ -830,6 +847,6 @@ inline void SampleResult::operator()(PicoPlus& p)
     p.installAnalysis(slot, gen, std::move(analysis));
 }
 
-inline constexpr int kPresetPorts = 82;
+inline constexpr int kPresetPorts = 86;
 static_assert(avnd::parameter_input_introspection<PicoPlus>::size == kPresetPorts);
 }
