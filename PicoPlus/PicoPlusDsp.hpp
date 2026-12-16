@@ -324,12 +324,17 @@ struct ModAmounts
   }
 };
 
-//! What the editor shows of the newest sounding voice: its partials
+//! What the editor shows of the newest sounding voice: its partials, and
+//! the filter and formant as it plays them, its key tracking, envelope and
+//! modulation included
 struct LiveSpectrum
 {
-  static constexpr int kShown = 128;
+  static constexpr int kShown = kHarmonics;
   int count{0};
   float f0{0.f};
+  float cutoff{0.f}; // Hz
+  float resonance{0.f};
+  float vowel{0.f};
   std::array<float, kShown> hz{};
   std::array<float, kShown> level{}; // linear, both sides
 
@@ -473,6 +478,8 @@ public:
     //! The envelope times its multipliers were computed for
     std::array<float, 7> envKey{-1.f, -1.f, -1.f, -1.f, -1.f, -1.f, -1.f};
     float lastF0{0.f};
+    //! The filter and the vowel it last played with, for the editor
+    float lastCutoff{0.f}, lastResonance{0.f}, lastVowel{0.f};
     //! The longest Strum wait still running, seconds
     float strumLeft{0.f};
 
@@ -671,6 +678,9 @@ public:
     const int shown = std::min(v.harmonics, LiveSpectrum::kShown);
     out.count = shown;
     out.f0 = v.lastF0;
+    out.cutoff = v.lastCutoff;
+    out.resonance = v.lastResonance;
+    out.vowel = v.lastVowel;
     for(int k = 0; k < shown; k++)
     {
       const auto s = std::size_t(k);
@@ -1229,6 +1239,9 @@ private:
     const float cutoffHz = std::clamp(std::exp2(cutSemis / 12.f), 10.f, 24000.f);
     const float resonance = std::clamp(p.resonance + mod.resonance, 0.f, 1.f);
     const auto filter = shaping::Filter::make(p.filter, cutoffHz, resonance, p.slope);
+    v.lastCutoff = cutoffHz;
+    v.lastResonance = resonance;
+    v.lastVowel = std::clamp(p.vowel + mod.vowel, 0.f, 1.f);
     const auto formant = shaping::Formant::make(
         std::clamp(p.vowel + mod.vowel, 0.f, 1.f), p.formantShift, p.formant);
     const float common = kPerVoice * v.velGain * v.fade * mod.level / std::sqrt(float(v.copies));

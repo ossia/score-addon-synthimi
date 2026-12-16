@@ -551,10 +551,14 @@ folded over.
   vibrato and CC 64 the pedal. Poly, Mono or Legato, with Glide.
 
 **The view.**
-- On the left, the first 64 harmonics of A and B. A drawing is painted
-  there, one undo step per gesture; the buttons pick which drawing.
-- On the right, in Hz, the filter and the formant for middle C, and the
-  partials of the newest voice as it plays.
+- On the left, under the **A Draw** and **B Draw** ports, the first 64
+  harmonics of each source: a drawing as drawn, a bank with its loudest
+  harmonic at the top, a sample's state. Dragging over a pane draws, one undo
+  step per gesture. On a source that is not on Draw, the drag starts from
+  what it plays and puts it on Draw: pick a bank, then reshape it.
+- On the right, in Hz, the partials of the newest voice as it plays, and the
+  filter and formant it plays them through, key tracking and modulation
+  included; with no note, for middle C.
 
 **The engine.** Each voice is a bank of complex rotators, eight per AVX
 register, two registers at a time.

@@ -661,11 +661,25 @@ public:
         halp_meta(name, "Spectrum")
         halp_meta(layout, halp::layouts::section)
         halp_meta(background, halp::colors::background_dark)
-        halp::custom_multi_control<
-            SpectrumView, &ins::a_draw, &ins::b_draw, &ins::a_bank, &ins::b_bank,
-            &ins::a_frame, &ins::b_frame, &ins::morph, &ins::filter, &ins::cutoff,
-            &ins::resonance, &ins::slope, &ins::vowel, &ins::formant_shift, &ins::formant>
-            view;
+        struct
+        {
+          halp_meta(layout, halp::layouts::hbox)
+          // Each source's harmonics under its Draw port, as a port's widget
+          struct
+          {
+            halp_meta(layout, halp::layouts::vbox)
+            halp::item<&ins::a_draw, halp::look{.widget = halp::control_widget::none}> a_draw;
+            halp::custom_multi_control<HarmonicsPane<0>, &ins::a_draw, &ins::a_bank, &ins::a_frame>
+                a;
+            halp::item<&ins::b_draw, halp::look{.widget = halp::control_widget::none}> b_draw;
+            halp::custom_multi_control<HarmonicsPane<1>, &ins::b_draw, &ins::b_bank, &ins::b_frame>
+                b;
+          } harmonics;
+          halp::custom_multi_control<
+              OutputView, &ins::filter, &ins::cutoff, &ins::resonance, &ins::slope,
+              &ins::vowel, &ins::formant_shift, &ins::formant>
+              output;
+        } panes;
       } spectrum;
 
       struct
@@ -686,13 +700,6 @@ public:
           halp::control<&ins::scan, small_knob_as("Scan")> scan;
           halp::control<&ins::scan_loop, dropdown_as("Loop")> loop;
         } grid;
-        // Edited in the view: here, their ports, to map or automate them
-        struct
-        {
-          halp_meta(layout, halp::layouts::hbox)
-          halp::item<&ins::a_draw, halp::look{.widget = halp::control_widget::none}> a_draw;
-          halp::item<&ins::b_draw, halp::look{.widget = halp::control_widget::none}> b_draw;
-        } drawings;
       } sources;
     } top;
 
@@ -825,15 +832,28 @@ public:
       } sample;
     } bottom;
 
-    void reset() { top.spectrum.view.reset(); }
+    void reset()
+    {
+      auto& v = top.spectrum.panes;
+      v.harmonics.a.reset();
+      v.harmonics.b.reset();
+      v.output.reset();
+    }
 
     struct bus
     {
       static void process_message(ui& self, LiveMessage msg)
       {
-        auto& view = self.top.spectrum.view;
-        view.live = msg;
-        view.repaint();
+        auto& v = self.top.spectrum.panes;
+        auto show = [](auto& view, const auto& value, auto& shown) {
+          if(shown == value)
+            return;
+          shown = value;
+          view.repaint();
+        };
+        show(v.harmonics.a, msg.samples[0], v.harmonics.a.sample);
+        show(v.harmonics.b, msg.samples[1], v.harmonics.b.sample);
+        show(v.output, msg.spectrum, v.output.spectrum);
       }
     };
   };
