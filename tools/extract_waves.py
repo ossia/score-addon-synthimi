@@ -5,7 +5,7 @@ ViceVersa's sampled wave banks, resynthesised from recordings, as the Prophet
 VS's instrument waves were: the harmonic spectrum of single cycles taken
 through a note, from its attack to its sustain.
 
-    tools/extract_waves.py <OLPC sound samples folder> ViceVersa/Dsp/SampledBanks.hpp
+    tools/extract_waves.py <OLPC sound samples folder> Dsp/SampledBanks.hpp
 
 The recordings are the One Laptop Per Child sound sample library
 (https://wiki.laptop.org/go/Sound_samples), CC-BY 3.0; the generated header
@@ -187,7 +187,7 @@ def main(root, header):
                 " * are kept. Per bank, the samples (tam44all/) and frames taken:\n")
         for name, sources in BANKS.items():
             f.write(f" *   {name}: " + ", ".join(f"{s} ({n})" for s, n in sources) + "\n")
-        f.write(" */\n\n#include <array>\n\nnamespace viceversa::sampled\n{\n")
+        f.write(" */\n\n#include <array>\n\nnamespace synthimi::sampled\n{\n")
         f.write(f"inline constexpr int kHarmonics = {HARMONICS};\n")
         f.write(f"inline constexpr int kFrames = {FRAMES};\n\n")
         f.write("struct Bank\n{\n  //! Magnitudes, [frame][harmonic], the loudest 1\n"

@@ -161,6 +161,7 @@ avnd_score_plugin_add(
     Cordito/Dsp/Waveguide.hpp
     Dsp/Denormals.hpp
     Dsp/Numeric.hpp
+    Dsp/Stiffness.hpp
   TARGET cordito
   MAIN_CLASS Cordito
   NAMESPACE crd
@@ -196,15 +197,18 @@ avnd_score_plugin_add(
     ViceVersa/Dsp/Base.hpp
     ViceVersa/Dsp/Ladder.hpp
     ViceVersa/Dsp/Modulation.hpp
-    ViceVersa/Dsp/SampledBanks.hpp
     ViceVersa/Dsp/Simd.hpp
     ViceVersa/Dsp/Vector.hpp
     ViceVersa/Dsp/Wavetable.hpp
+    Dsp/Adsr.hpp
     Dsp/Denormals.hpp
     Dsp/Halfband.hpp
+    Dsp/Lfo.hpp
     Dsp/Mono.hpp
     Dsp/Numeric.hpp
     Dsp/Output.hpp
+    Dsp/SampledBanks.hpp
+    Dsp/Spectra.hpp
   TARGET viceversa
   MAIN_CLASS ViceVersa
   NAMESPACE viceversa

@@ -21,7 +21,7 @@
 
 #include <array>
 
-namespace viceversa::sampled
+namespace synthimi::sampled
 {
 inline constexpr int kHarmonics = 96;
 inline constexpr int kFrames = 16;
