@@ -21,6 +21,7 @@
  * time domain: the banks are built phase-aligned.
  */
 
+#include <Dsp/Spectra.hpp>
 #include <ViceVersa/Dsp/Simd.hpp>
 
 #include <algorithm>
@@ -34,7 +35,11 @@
 
 namespace viceversa
 {
-inline constexpr int kTopHarmonic = 256;
+using synthimi::spectra::analyse;
+using synthimi::spectra::fft;
+using synthimi::spectra::kTopHarmonic;
+using synthimi::spectra::Spectrum;
+
 inline constexpr int kLevels = 9; // 256 harmonics down to 1
 inline constexpr int kMaxFrames = 256;
 //! A level is safe while its top harmonic stays under this many cycles per sample
@@ -56,82 +61,6 @@ struct Mip
 [[nodiscard]] inline constexpr int levelSize(int level) noexcept
 {
   return std::max(64, 16 * levelHarmonics(level));
-}
-
-//! In-place radix-2 FFT, `inverse` without the 1/n
-inline void fft(std::vector<std::complex<double>>& a, bool inverse)
-{
-  const std::size_t n = a.size();
-  for(std::size_t i = 1, j = 0; i < n; i++)
-  {
-    std::size_t bit = n >> 1;
-    for(; j & bit; bit >>= 1)
-      j ^= bit;
-    j ^= bit;
-    if(i < j)
-      std::swap(a[i], a[j]);
-  }
-  constexpr double pi = std::numbers::pi;
-  for(std::size_t len = 2; len <= n; len <<= 1)
-  {
-    const double ang = (inverse ? 2. : -2.) * pi / double(len);
-    const std::complex<double> wl(std::cos(ang), std::sin(ang));
-    for(std::size_t i = 0; i < n; i += len)
-    {
-      std::complex<double> w(1.);
-      for(std::size_t j = 0; j < len / 2; j++)
-      {
-        const auto u = a[i + j], v = a[i + j + len / 2] * w;
-        a[i + j] = u + v;
-        a[i + j + len / 2] = u - v;
-        w *= wl;
-      }
-    }
-  }
-}
-
-//! Harmonics 1..kTopHarmonic of one frame: harmonic n, stored as c = c[n - 1],
-//! is Re(c e^(2 i pi n t)) = re cos(2 pi n t) - im sin(2 pi n t)
-using Spectrum = std::array<std::complex<double>, kTopHarmonic>;
-
-/*! The harmonics of one cycle of `x`, whatever its length: by FFT when it is
- *  a power of two, else by direct DFT of the harmonics a frame can hold
- */
-[[nodiscard]] inline Spectrum analyse(std::span<const float> x)
-{
-  Spectrum s{};
-  const std::size_t n = x.size();
-  if(n < 2)
-    return s;
-  const std::size_t top = std::min<std::size_t>(kTopHarmonic, n / 2 - (n % 2 == 0 ? 1 : 0));
-  if((n & (n - 1)) == 0)
-  {
-    std::vector<std::complex<double>> a(n);
-    for(std::size_t i = 0; i < n; i++)
-      a[i] = double(x[i]);
-    fft(a, false);
-    for(std::size_t k = 1; k <= top; k++)
-      s[k - 1] = a[k] * (2. / double(n));
-  }
-  else
-  {
-    constexpr double pi = std::numbers::pi;
-    for(std::size_t k = 1; k <= top; k++)
-    {
-      std::complex<double> acc{};
-      const std::complex<double> step = std::polar(1., -2. * pi * double(k) / double(n));
-      std::complex<double> w(1.);
-      for(std::size_t i = 0; i < n; i++)
-      {
-        acc += double(x[i]) * w;
-        w *= step;
-        if((i & 255) == 255) // keep the rotation on the unit circle
-          w = std::polar(1., -2. * pi * double(k) * double(i + 1) / double(n));
-      }
-      s[k - 1] = acc * (2. / double(n));
-    }
-  }
-  return s;
 }
 
 //! The frames of a bank, each a mip-map of guarded tables
