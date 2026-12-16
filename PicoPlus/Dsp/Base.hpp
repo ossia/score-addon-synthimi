@@ -147,9 +147,10 @@ enum class ModTarget : int
   Vowel,
   Tilt,
   Width,
-  Level
+  Level,
+  Harmonize
 };
-inline constexpr int kModTargetCount = 12;
+inline constexpr int kModTargetCount = 13;
 
 //! What channel pressure, or CC 74, moves
 enum class ExprTarget : int
@@ -160,9 +161,43 @@ enum class ExprTarget : int
   Vowel,
   FrameA,
   Noise,
-  Shimmer
+  Shimmer,
+  Harmonize
 };
-inline constexpr int kExprTargetCount = 7;
+inline constexpr int kExprTargetCount = 8;
+
+//! What Harmonize draws the partials to: notes above the played one
+enum class Chord : int
+{
+  Octaves,
+  Fifths,
+  Major,
+  Minor,
+  Sus4,
+  Major7,
+  Minor7,
+  Dominant7,
+  Pentatonic,
+  WholeTone,
+  Diminished
+};
+inline constexpr int kChordCount = 11;
+
+//! Each chord's notes, in semitones above the played one within an octave,
+//! the first 0; then -1
+inline constexpr std::array<std::array<int, 7>, kChordCount> kChordNotes{{
+    {0, -1, -1, -1, -1, -1, -1},
+    {0, 7, -1, -1, -1, -1, -1},
+    {0, 4, 7, -1, -1, -1, -1},
+    {0, 3, 7, -1, -1, -1, -1},
+    {0, 5, 7, -1, -1, -1, -1},
+    {0, 4, 7, 11, -1, -1, -1},
+    {0, 3, 7, 10, -1, -1, -1},
+    {0, 4, 7, 10, -1, -1, -1},
+    {0, 2, 4, 7, 9, -1, -1},
+    {0, 2, 4, 6, 8, 10, -1},
+    {0, 3, 6, 9, -1, -1, -1},
+}};
 
 enum class PlayMode : int
 {

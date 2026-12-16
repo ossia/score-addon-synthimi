@@ -13,6 +13,10 @@ namespace picoplus
 {
 namespace
 {
+//! How much a frame's levels may be raised to the power at its centre: where
+//! its window was half silent, before an attack
+constexpr double kMaxEnvelopeGain = 4.;
+
 //! YIN's cumulative mean normalised difference over [1, tauMax] of a window
 //! of w samples from x (which holds w + tauMax of them), into d
 void cmnd(const float* x, int w, int tauMax, std::vector<double>& d)
@@ -197,11 +201,12 @@ analyse(std::span<const float> mono, double rate, int root)
   const std::size_t m = 2 * n;
   ossia::fft fft{m};
   std::vector<double> win(n);
-  double winSum = 0.;
+  double winSum = 0., winPower = 0.;
   for(std::size_t i = 0; i < n; i++)
   {
     win[i] = 0.5 - 0.5 * std::cos(kTwoPiD * double(i) / double(n));
     winSum += win[i];
+    winPower += win[i] * win[i];
   }
   std::vector<double> power(m / 2 + 1);
   const std::size_t trackLen = std::size_t(3. * rate / f0 * 1.06) + 1024;
@@ -227,12 +232,38 @@ analyse(std::span<const float> mono, double rate, int root)
     auto* in = fft.input();
     for(std::size_t i = 0; i < m; i++)
       in[i] = 0;
+    // The window's power, outside the file silent
+    double seen = 0.;
     for(std::size_t i = 0; i < n; i++)
     {
       const double t = centre - 0.5 * double(n) + double(i);
       if(t >= 0. && t < double(len))
-        in[i] = ossia::fft_real(win[i] * x[std::size_t(t)]);
+      {
+        const double s = win[i] * x[std::size_t(t)];
+        in[i] = ossia::fft_real(s);
+        seen += s * s;
+      }
     }
+    seen /= winPower;
+
+    // What the file's power is right there: over whole periods, at least a
+    // hop's worth, or a hop if it is not pitched. The window, eight periods
+    // long or more, smears an attack over tens of milliseconds, before it as
+    // much as after; the frame's levels are scaled to the power here, so that
+    // a pluck starts when it does, at once.
+    double here = 0.;
+    {
+      const double period = an->pitched ? rate / local : hop;
+      const double span = period * std::max(1., std::round(hop / period));
+      const double from = centre - 0.5 * span;
+      const auto a = std::size_t(std::clamp(from, 0., double(len)));
+      const auto b = std::size_t(std::clamp(from + span, 0., double(len)));
+      for(std::size_t i = a; i < b; i++)
+        here += double(x[i]) * x[i];
+      here /= span;
+    }
+    const double envelope
+        = seen > 1e-20 ? std::min(std::sqrt(here / seen), kMaxEnvelopeGain) : 1.;
     const auto* out = fft.execute();
     for(std::size_t k = 0; k <= m / 2; k++)
       power[k] = double(out[k][0]) * out[k][0] + double(out[k][1]) * out[k][1];
@@ -283,6 +314,8 @@ analyse(std::span<const float> mono, double rate, int root)
       const double kappa = band > 0. ? std::clamp(1. - lobe / band, 0., 1.) : 0.;
       an->noise[i] = std::uint8_t(std::lround(255. * kappa));
     }
+    for(int h = 0; h < kHarmonics; h++)
+      an->amp[base + std::size_t(h)] *= float(envelope);
   }
 
   // The fundamental, from all the frames that had one: steadier than the
@@ -293,7 +326,7 @@ analyse(std::span<const float> mono, double rate, int root)
     an->f0 = followed[followed.size() / 2];
   }
 
-  // 4. The loudest frame at kSpectrumPower
+  // 5. The loudest frame at kSpectrumPower
   double loudest = 0.;
   for(int fr = 0; fr < frames; fr++)
   {

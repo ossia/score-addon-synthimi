@@ -299,8 +299,17 @@ inline void read(const MagBank& b, float pos, Spec& out) noexcept
 /*! A sound file's analysis, read at `pos`. `keep` scales each harmonic's
  *  measured distance from n times the root: 0, harmonic; 1, as recorded,
  *  vibrato and inharmonicity included.
+ *
+ *  `formantKeep` is how much of the file's spectral envelope stays where it
+ *  is in Hz when the note played, `lf0` (log2 of its fundamental), is not the
+ *  file's root: at 0, harmonic n plays the file's harmonic n, and the
+ *  formants move with the note; at 1, it plays the file's level at n f0,
+ *  between the file's harmonics, so that a voice played an octave up keeps
+ *  its vowel. The power is kept: fewer harmonics under the same envelope
+ *  are each louder.
  */
-inline void read(const Analysis& an, float pos, float keep, Spec& out) noexcept
+inline void read(
+    const Analysis& an, float pos, float keep, float formantKeep, float lf0, Spec& out) noexcept
 {
   const auto fp = FramePos::at(pos, an.frames);
   const std::size_t ia = std::size_t(fp.a) * kHarmonics, ib = std::size_t(fp.b) * kHarmonics;
@@ -317,5 +326,36 @@ inline void read(const Analysis& an, float pos, float keep, Spec& out) noexcept
   }
   out.inharmonic = keep > 0.f;
   out.noisy = true;
+
+  // The played fundamental over the file's, as far as Formant Keep goes:
+  // harmonic n reads the file at n r
+  const float octaves = std::clamp(
+      formantKeep * (lf0 - float(std::log2(mtof(an.root)))), -4.f, 4.f);
+  if(!(std::abs(octaves) > 1e-4f))
+    return;
+  const float r = std::exp2(octaves);
+  const float gain = std::sqrt(r);
+  const std::array<float, kHarmonics> amp = out.amp, kappa = out.kappa;
+  for(int n = 0; n < kHarmonics; n++)
+  {
+    const auto i = std::size_t(n);
+    // Below the file's fundamental: its level; above its last harmonic:
+    // nothing
+    const float x = std::max(float(n + 1) * r - 1.f, 0.f);
+    const int j = int(x);
+    if(j >= kHarmonics - 1)
+    {
+      for(int k = n; k < kHarmonics; k++)
+      {
+        out.amp[std::size_t(k)] = 0.f;
+        out.kappa[std::size_t(k)] = 0.f;
+      }
+      break;
+    }
+    const float t = x - float(j);
+    const auto j0 = std::size_t(j), j1 = j0 + 1;
+    out.amp[i] = gain * (amp[j0] + t * (amp[j1] - amp[j0]));
+    out.kappa[i] = blendNoise(amp[j0], kappa[j0], amp[j1], kappa[j1], t);
+  }
 }
 }

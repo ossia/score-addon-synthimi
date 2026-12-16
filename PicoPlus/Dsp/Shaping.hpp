@@ -183,4 +183,61 @@ struct BandLimit
     return top * u * u * (3.f - 2.f * u);
   }
 };
+
+/*! Harmonize: each partial drawn towards the notes of a chord above the
+ *  played one, in any octave. Between two of the chord's notes a partial
+ *  goes to t^k / (t^k + (1 - t)^k) of the way, t where it was: k = 1 at 0
+ *  leaves it there, k grows with the amount until, at 1, every partial is on
+ *  the nearer note. Continuous for any amount under 1: a sweep of Warp, or
+ *  of the amount, glides the partials rather than jumping them.
+ */
+struct Harmonizer
+{
+  //! For each semitone above a note: the chord's note at or under it, and
+  //! how far the next one is
+  std::array<float, 12> lo{}, span{};
+  float k{1.f};
+
+  [[nodiscard]] static Harmonizer make(Chord chord, float amount) noexcept
+  {
+    Harmonizer h;
+    const auto& notes = kChordNotes[std::size_t(saneEnum(chord, kChordCount))];
+    for(int j = 0; j < 12; j++)
+    {
+      int below = 0, above = 12;
+      for(int n : notes)
+      {
+        if(n < 0)
+          break;
+        if(n <= j)
+          below = std::max(below, n);
+        else
+          above = std::min(above, n);
+      }
+      h.lo[std::size_t(j)] = float(below);
+      h.span[std::size_t(j)] = float(above - below);
+    }
+    h.k = 1.f / (1.f - 0.97f * std::clamp(amount, 0.f, 1.f));
+    return h;
+  }
+
+  //! The octaves to add to partials `oct` octaves above the played note
+  [[nodiscard]] vf offset(vf oct) const noexcept
+  {
+    const vf x = 12.f * oct;
+    const vf pc = x - 12.f * kfr::floor(x * (1.f / 12.f));
+    vf lov, spanv;
+    for(std::size_t i = 0; i < std::size_t(kW); i++)
+    {
+      const auto j = std::size_t(std::clamp(int(pc[i]), 0, 11));
+      lov[i] = lo[j];
+      spanv[i] = span[j];
+    }
+    const vf t = kfr::min(kfr::max((pc - lov) / spanv, vf(1e-6f)), vf(1.f - 1e-6f));
+    const vf e = kfr::min(
+        kfr::max(k * (kfr::log2(1.f - t) - kfr::log2(t)), vf(-60.f)), vf(60.f));
+    const vf s = 1.f / (1.f + kfr::exp2(e));
+    return (lov + spanv * s - pc) * (1.f / 12.f);
+  }
+};
 }
