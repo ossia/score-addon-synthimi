@@ -1340,30 +1340,36 @@ TEST_CASE("The sample is copied, analysed and swapped, nothing freed on audio",
   delete[] proc->outputs.audio.samples;
 }
 
-TEST_CASE("The spectrum view paints the drawing in one gesture", "[picoplus][ui]")
+TEST_CASE("A source's pane paints its drawing in one gesture, as drawn", "[picoplus][ui]")
 {
-  SpectrumView view;
-  std::get<2>(view.values) = int(SourceId::Draw);
+  using A = HarmonicsPane<0>;
+  A view;
+  std::get<1>(view.values) = int(SourceId::Draw);
   std::get<0>(view.values) = std::vector<float>(kDrawBars, 0.f);
   std::vector<std::vector<float>> edits;
-  int starts = 0, commits = 0;
+  int starts = 0, commits = 0, bankStarts = 0;
   auto& tr = std::get<0>(view.transactions);
   tr.start = [&] { starts++; };
   tr.commit = [&] { commits++; };
-  tr.update = [&](const std::vector<float>& v) { edits.push_back(v); };
+  tr.update = [&](const std::vector<float>& v) {
+    edits.push_back(v);
+    std::get<0>(view.values) = v; // as the host gives it back
+  };
+  std::get<1>(view.transactions).start = [&] { bankStarts++; };
 
-  // Not with the right button; not outside the bars
-  CHECK(!view.mouse_press(Click{SpectrumView::barX(3) + 1., SpectrumView::dbY(-30.), Click::right}));
-  CHECK(!view.mouse_press(Click{SpectrumView::outX() + 10., SpectrumView::dbY(-30.), Click::left}));
+  // Not with the right button; not outside the pane
+  CHECK(!view.mouse_press(Click{A::barX(3) + 1., A::dbY(-30.), Click::right}));
+  CHECK(!view.mouse_press(Click{A::barX(3) + 1., A::kTop + A::kPaneH + 4., Click::left}));
   CHECK(starts == 0);
   // A drag across bars 2 to 10, from -30 dB up to 0 dB
-  CHECK(view.mouse_press(Click{SpectrumView::barX(1) + 1., SpectrumView::dbY(-30.), Click::left}));
-  view.mouse_move(SpectrumView::barX(9) + 1., SpectrumView::dbY(0.));
+  CHECK(view.mouse_press(Click{A::barX(1) + 1., A::dbY(-30.), Click::left}));
+  view.mouse_move(A::barX(9) + 1., A::dbY(0.));
   view.mouse_release(0., 0.);
   CHECK(starts == 1);
   CHECK(commits == 1);
+  CHECK(bankStarts == 0);
   REQUIRE(!edits.empty());
-  const auto& last = edits.back();
+  const auto last = edits.back();
   REQUIRE(last.size() == std::size_t(kDrawBars));
   CHECK(last[0] == 0.f);
   CHECK(last[1] == Catch::Approx(0.5f).margin(0.01f));
@@ -1373,11 +1379,64 @@ TEST_CASE("The spectrum view paints the drawing in one gesture", "[picoplus][ui]
     CHECK(last[std::size_t(k)] > last[std::size_t(k - 1)]);
   CHECK(last[10] == 0.f);
 
-  // B is not on Draw: its button selects it, a drag paints nothing
-  CHECK(view.mouse_press(Click{SpectrumView::kMargin + 2., SpectrumView::kTop + SpectrumView::kButton + 8., Click::left}));
-  CHECK(view.target == 1);
-  CHECK(!view.mouse_press(Click{SpectrumView::barX(3) + 1., SpectrumView::dbY(-10.), Click::left}));
+  // What is drawn stays where it is drawn: raising one bar moves no other
+  std::array<float, kDrawBars> before{}, after{};
+  REQUIRE(view.harmonics(before));
+  CHECK(before[1] == Catch::Approx(-30.f).margin(0.6f));
+  CHECK(view.mouse_press(Click{A::barX(20) + 1., A::dbY(0.), Click::left}));
+  view.mouse_release(0., 0.);
+  REQUIRE(view.harmonics(after));
+  CHECK(after[20] == Catch::Approx(0.f).margin(0.01f));
+  for(int k = 0; k < kDrawBars; k++)
+    if(k != 20)
+      CHECK(after[std::size_t(k)] == before[std::size_t(k)]);
+
+  // A sample is not drawn
+  std::get<1>(view.values) = int(SourceId::Sample);
+  CHECK(!view.mouse_press(Click{A::barX(3) + 1., A::dbY(-10.), Click::left}));
+}
+
+TEST_CASE("A drag on a bank's pane draws it from what it plays, in one gesture",
+          "[picoplus][ui]")
+{
+  using B = HarmonicsPane<1>;
+  B view; // on Organ, at its frame
+  REQUIRE(view.bank() == SourceId::Organ);
+  std::vector<std::vector<float>> edits;
+  std::vector<int> banks;
+  int starts = 0, commits = 0, bankStarts = 0, bankCommits = 0;
+  auto& draw = std::get<0>(view.transactions);
+  draw.start = [&] { starts++; };
+  draw.commit = [&] { commits++; };
+  draw.update = [&](const std::vector<float>& v) { edits.push_back(v); };
+  auto& bank = std::get<1>(view.transactions);
+  bank.start = [&] { bankStarts++; };
+  bank.commit = [&] { bankCommits++; };
+  bank.update = [&](int b) { banks.push_back(b); };
+
+  std::array<float, kDrawBars> organ{};
+  REQUIRE(view.asDrawing(organ));
+  CHECK(view.mouse_press(Click{B::barX(4) + 1., B::dbY(-15.), Click::left}));
+  view.mouse_move(B::barX(4) + 1., 0.);
+  view.mouse_release(0., 0.);
+  CHECK(banks == std::vector<int>{int(SourceId::Draw)});
+  CHECK(view.bank() == SourceId::Draw);
   CHECK(starts == 1);
+  CHECK(commits == 1);
+  CHECK(bankStarts == 1);
+  CHECK(bankCommits == 1);
+  REQUIRE(!edits.empty());
+  CHECK(edits.front()[4] == Catch::Approx(0.75f).margin(0.01f));
+  CHECK(edits.back()[4] == 1.f);
+  // Its other bars the organ's, its loudest harmonic at the top
+  float top = 0.f;
+  for(int k = 0; k < kDrawBars; k++)
+    if(k != 4)
+    {
+      CHECK(edits.back()[std::size_t(k)] == organ[std::size_t(k)]);
+      top = std::max(top, organ[std::size_t(k)]);
+    }
+  CHECK(std::max(top, organ[4]) == 1.f);
 }
 
 TEST_CASE("Any input is safe, and every voice ends", "[picoplus][robustness]")
