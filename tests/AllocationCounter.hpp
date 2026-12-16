@@ -38,11 +38,18 @@ namespace
 {
 std::atomic<bool> g_watch{false};
 std::atomic<int> g_allocs{0};
+//! Memory given back while watched: what a real-time thread must not do either
+std::atomic<int> g_frees{0};
 
 inline void countAllocation() noexcept
 {
   if(g_watch.load(std::memory_order_relaxed))
     g_allocs.fetch_add(1, std::memory_order_relaxed);
+}
+inline void countFree(void* p) noexcept
+{
+  if(p && g_watch.load(std::memory_order_relaxed))
+    g_frees.fetch_add(1, std::memory_order_relaxed);
 }
 }
 
@@ -72,6 +79,7 @@ extern "C" void* realloc(void* p, std::size_t n)
 }
 extern "C" void free(void* p)
 {
+  countFree(p);
   __libc_free(p);
 }
 #endif
@@ -104,12 +112,23 @@ inline void* counted(std::size_t n, std::align_val_t a) noexcept
 #endif
 }
 
+//! Where free is not replaced (sanitizers, other C libraries), operator
+//! delete counts what it gives back; with glibc, free does
+inline void released(void* p) noexcept
+{
+#if !defined(ALLOCATION_COUNTER_COUNTS_MALLOC)
+  countFree(p);
+#endif
+  std::free(p);
+}
+
 inline void releaseAligned(void* p) noexcept
 {
 #if defined(_WIN32)
+  countFree(p);
   _aligned_free(p);
 #else
-  std::free(p);
+  released(p);
 #endif
 }
 }
@@ -157,19 +176,19 @@ void* operator new[](std::size_t n, std::align_val_t a, const std::nothrow_t&) n
 
 void operator delete(void* p) noexcept
 {
-  std::free(p);
+  released(p);
 }
 void operator delete[](void* p) noexcept
 {
-  std::free(p);
+  released(p);
 }
 void operator delete(void* p, std::size_t) noexcept
 {
-  std::free(p);
+  released(p);
 }
 void operator delete[](void* p, std::size_t) noexcept
 {
-  std::free(p);
+  released(p);
 }
 void operator delete(void* p, std::align_val_t) noexcept
 {
@@ -189,11 +208,11 @@ void operator delete[](void* p, std::size_t, std::align_val_t) noexcept
 }
 void operator delete(void* p, const std::nothrow_t&) noexcept
 {
-  std::free(p);
+  released(p);
 }
 void operator delete[](void* p, const std::nothrow_t&) noexcept
 {
-  std::free(p);
+  released(p);
 }
 void operator delete(void* p, std::align_val_t, const std::nothrow_t&) noexcept
 {
