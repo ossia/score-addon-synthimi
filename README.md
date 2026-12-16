@@ -596,20 +596,20 @@ eight-lane operation in two.
 
 ### PicoPlus presets
 
-The default package's `Presets/PicoPlus` collection holds 43 presets. Levels
+The default package's `Presets/PicoPlus` collection holds 53 presets. Levels
 are matched by measurement. None needs a sound file.
 
 | Category | Presets |
 | --- | --- |
-| Pad | Prism Choir, Glass Horizon, Slow Bloom, Breathing Organ, Shimmer Field, Vowel Drift, Major Prism, Reverse Bloom |
-| Bells | Risset Bell, Tubular Air, Gamelan Warp, Frozen Chime |
+| Pad | Prism Choir, Glass Horizon, Slow Bloom, Breathing Organ, Shimmer Field, Vowel Drift, Major Prism, Reverse Bloom, Whole Tone Dream |
+| Bells | Risset Bell, Tubular Air, Gamelan Warp, Frozen Chime, Singing Bowls, Haunted Clock |
 | Keys | Drawbar Nine, Additive EP, Hammered Glass, Toy Clock |
 | Pluck | Harp Light, Kalimba Fold, Comb Pluck, Koto Steel, Spectral Harp, Minor Glass |
-| Bass | Sine Stack Bass, Odd Bass, Formant Bass |
-| Lead | Unison Saw, Brass Bloom, Whistle Reso, Glass Lead, Drawn Flute, Drawn Clarinet |
-| Vocal | Choir Ah-Oh, Breath Voice, Talking Partials |
-| Motion | Phaser Rain, Scanned Strings, Blur Steps, Spectral Tide, Chord Tide |
-| Textures | Air Organ, Metal Fog, Ghost Brass, Comb Drone |
+| Bass | Sine Stack Bass, Odd Bass, Formant Bass, Fifth Bass |
+| Lead | Unison Saw, Brass Bloom, Whistle Reso, Glass Lead, Drawn Flute, Drawn Clarinet, Fifth Engine, Pressure Bloom |
+| Vocal | Choir Ah-Oh, Breath Voice, Talking Partials, Ghost Choir |
+| Motion | Phaser Rain, Scanned Strings, Blur Steps, Spectral Tide, Chord Tide, Chord Arpeggio, Comb Cascade |
+| Textures | Air Organ, Metal Fog, Ghost Brass, Comb Drone, Reverse Cathedral |
 
 Presets store their values by port index. Until PicoPlus's first release,
 its ports go where they belong and the presets are regenerated; after it,

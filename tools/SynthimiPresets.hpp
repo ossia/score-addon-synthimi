@@ -2143,6 +2143,132 @@ void picoPlusPresets(const std::filesystem::path& root)
          amp(r, 2.f, 1.f, 1.f, 4.f);
          motion(r, 0.05f, 0.15f, 1, 15.f, StereoMode::Rising, 0.7f);
        }},
+
+      // ---- what only partials can do: chords inside a note, partials in
+      // ---- turn, the highs outlasting the lows ----
+      {"Singing Bowls", "Bells",
+       [](PicoPlus& r) {
+         // A bowl's modes pulled onto a pentatonic scale; the highs ring
+         // longest, each mode wavering as a rubbed rim does
+         sources(r, SourceId::Bell, 0.7f, SourceId::Bell, 0.2f, 0.3f);
+         harmonize(r, 0.6f, Chord::Pentatonic);
+         r.inputs.strum.value = 0.08f;
+         amp(r, 0.01f, 6.f, 0.f, 5.f, 0.f, -0.6f);
+         motion(r, 0.02f, 0.35f, 1, 15.f, StereoMode::Random, 0.8f);
+         filter(r, FilterMode::Off, 8000.f);
+       }},
+      {"Haunted Clock", "Bells",
+       [](PicoPlus& r) {
+         // A chime whose partials fall from the top onto a diminished chord
+         sources(r, SourceId::Mallets, 0.8f, SourceId::Bell, 0.5f, 0.5f);
+         harmonize(r, 1.f, Chord::Diminished);
+         r.inputs.strum.value = -0.18f;
+         amp(r, 0.001f, 2.5f, 0.f, 2.f, 0.f, 0.4f);
+         transient(r, 0.4f, 0.006f);
+         motion(r, 0.f, 0.1f, 1, 15.f, StereoMode::OddEven, 0.7f);
+         filter(r, FilterMode::LowPass, 9000.f, 0.1f);
+       }},
+      {"Reverse Cathedral", "Textures",
+       [](PicoPlus& r) {
+         // An organ that arrives from its highest pipes down over three
+         // seconds, its partials drawn to octaves and smeared by Blur
+         sources(r, SourceId::Drawbars, 0.9f, SourceId::Organ, 0.7f, 0.4f);
+         r.inputs.strum.value = -3.f;
+         harmonize(r, 0.6f, Chord::Octaves);
+         r.inputs.blur.value = 1.2f;
+         amp(r, 0.4f, 1.f, 1.f, 4.f);
+         motion(r, 0.15f, 0.2f, 3, 12.f, StereoMode::Unison, 1.f);
+         filter(r, FilterMode::LowPass, 8000.f, 0.1f);
+       }},
+      {"Chord Arpeggio", "Motion",
+       [](PicoPlus& r) {
+         // Each key is a major seventh, its partials rising one by one: an
+         // arpeggio made of a single note's harmonics
+         sources(r, SourceId::SineSaw, 1.f, SourceId::Plucked, 0.3f, 0.4f);
+         harmonize(r, 1.f, Chord::Major7);
+         r.inputs.strum.value = 1.6f;
+         amp(r, 0.002f, 3.f, 0.f, 2.5f, 0.f, 0.3f);
+         transient(r, 0.2f, 0.004f);
+         motion(r, 0.f, 0.1f, 1, 15.f, StereoMode::Random, 1.f);
+         filter(r, FilterMode::LowPass, 7000.f, 0.1f);
+       }},
+      {"Whole Tone Dream", "Pad",
+       [](PicoPlus& r) {
+         // Partials sliding in and out of a whole-tone scale, a vowel drifting
+         // over them
+         sources(r, SourceId::Vowels, 0.4f, SourceId::Glass, 0.5f, 0.5f);
+         harmonize(r, 0.3f, Chord::WholeTone);
+         lfo(r, 1, ModTarget::Harmonize, LfoShape::Sine, 9.f, 0.6f);
+         lfo(r, 2, ModTarget::Vowel, LfoShape::Triangle, 13.f, 0.5f);
+         formant(r, 0.5f, 0.f, 0.6f);
+         amp(r, 2.f, 1.f, 1.f, 3.f, 0.3f);
+         motion(r, 0.05f, 0.4f, 2, 9.f, StereoMode::Unison, 0.9f);
+       }},
+      {"Fifth Engine", "Lead",
+       [](PicoPlus& r) {
+         // A saw whose partials sit on fifths and octaves: a power chord in
+         // one voice, played legato; pressure pulls it from plain to fifths
+         sources(r, SourceId::SineSaw, 1.f, SourceId::Brass, 0.7f, 0.3f);
+         harmonize(r, 0.5f, Chord::Fifths);
+         r.inputs.pressure_to.value = ExprTarget::Harmonize;
+         r.inputs.play_mode.value = PlayMode::Legato;
+         r.inputs.glide.value = 0.06f;
+         amp(r, 0.005f, 0.5f, 0.9f, 0.3f);
+         filter(r, FilterMode::LowPass, 5000.f, 0.3f, 24.f, 0.5f, 18.f);
+         spec(r, 0.002f, 0.4f, 0.4f, 0.3f, 24.f);
+         motion(r, 0.f, 0.f, 2, 8.f, StereoMode::Unison, 0.5f);
+         vibrato(r, 0.15f, 0.18f, 0.4f);
+       }},
+      {"Pressure Bloom", "Lead",
+       [](PicoPlus& r) {
+         // Played with pressure: harder, the partials gather onto a minor
+         // seventh; CC 74 breathes noise into them
+         sources(r, SourceId::Reeds, 0.5f, SourceId::Voices, 0.5f, 0.4f);
+         r.inputs.pressure_to.value = ExprTarget::Harmonize;
+         r.inputs.cc74_to.value = ExprTarget::Noise;
+         harmonize(r, 0.f, Chord::Minor7);
+         amp(r, 0.05f, 0.5f, 1.f, 0.6f, 0.5f);
+         filter(r, FilterMode::LowPass, 6000.f, 0.2f);
+         motion(r, 0.1f, 0.15f, 1, 15.f, StereoMode::Rising, 0.5f);
+         vibrato(r, 0.12f, 0.2f, 0.5f);
+       }},
+      {"Comb Cascade", "Motion",
+       [](PicoPlus& r) {
+         // A comb that wanders at random over partials arriving one by one:
+         // a rain of harmonics
+         sources(r, SourceId::Partials, 0.8f, SourceId::Bumps, 0.6f, 0.5f);
+         r.inputs.strum.value = 0.9f;
+         filter(r, FilterMode::Comb, 700.f, 0.f, 18.f, 0.f, 0.f);
+         lfo(r, 1, ModTarget::Cutoff, LfoShape::Random, 0.35f, 0.25f);
+         amp(r, 0.005f, 3.f, 0.3f, 3.f, 0.f, 0.3f);
+         motion(r, 0.1f, 0.3f, 1, 15.f, StereoMode::Random, 1.f);
+         r.inputs.blur.value = 0.15f;
+       }},
+      {"Ghost Choir", "Vocal",
+       [](PicoPlus& r) {
+         // Breathy voices whose overtones rise into a minor seventh, a vowel
+         // turning slowly
+         sources(r, SourceId::Voices, 0.6f, SourceId::Vowels, 0.7f, 0.5f);
+         harmonize(r, 0.55f, Chord::Minor7);
+         r.inputs.strum.value = 0.6f;
+         formant(r, 0.2f, 0.f, 0.8f);
+         lfo(r, 1, ModTarget::Vowel, LfoShape::Sine, 11.f, 0.4f);
+         amp(r, 0.8f, 1.f, 1.f, 3.f, 0.4f);
+         motion(r, 0.35f, 0.25f, 3, 14.f, StereoMode::Unison, 0.9f);
+       }},
+      {"Fifth Bass", "Bass",
+       [](PicoPlus& r) {
+         // A drawbar bass whose upper partials snap to fifths: a sub, its
+         // fifth and its octave, plucked
+         sources(r, SourceId::Drawbars, 0.25f, SourceId::SineSaw, 1.f, 0.3f);
+         harmonize(r, 0.8f, Chord::Fifths);
+         harmonics(r, 48);
+         amp(r, 0.002f, 0.6f, 0.5f, 0.2f, 0.f, 0.6f);
+         transient(r, 0.5f, 0.005f);
+         filter(r, FilterMode::LowPass, 1800.f, 0.25f, 24.f, 0.6f, 18.f);
+         spec(r, 0.001f, 0.25f, 0.2f, 0.2f, 30.f);
+         r.inputs.play_mode.value = PlayMode::Mono;
+       }},
   };
 
   for(const auto& p : presets)
