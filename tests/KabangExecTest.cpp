@@ -16,6 +16,7 @@
 
 #include <core/document/Document.hpp>
 
+#include <ossia/dataflow/data_copy.hpp>
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/graph_node.hpp>
 #include <ossia/dataflow/port.hpp>
@@ -110,6 +111,11 @@ struct Running
     });
   }
 
+  void note2(int n, uint16_t vel)
+  {
+    midi().messages.push_back(libremidi::ump_events::note_on(0, 0, uint8_t(n), vel));
+  }
+
   //! `blocks` blocks; the peak of the left channel
   double run(int blocks)
   {
@@ -125,6 +131,8 @@ struct Running
       tk.start_sample = 0;
       tk.length_sample = block;
       tk.speed = 1.;
+      for(auto* out : node->root_outputs())
+        out->visit(ossia::clear_data{});
       ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
       node->run(tk, ossia::exec_state_facade{&st});
       ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
@@ -191,6 +199,33 @@ TEST_CASE("Kabang: a sample of the document has its stretchers from the start",
     CHECK(sample.has_stretchers());
     CHECK(!r.object().inputs.s2.sample.has_stretchers());
     playPitched(proc, r);
+  });
+}
+
+TEST_CASE("Kabang: a hit sounds at the level of its velocity, of MIDI 1 or 2",
+          "[synthimi][kabang]")
+{
+  QTemporaryDir dir;
+  const QString wav = dir.filePath("drum.wav");
+  writeWav(wav, 48000);
+  withKabang(
+      [&](Process::ProcessModel& proc) { control(proc, "Drum").setValue(wav.toStdString()); },
+      [&](Process::ProcessModel&, Running& r) {
+    auto& sample = r.object().inputs.s1.sample;
+    // The peak of a hit once it is alone, then its end
+    auto hit = [&](auto&& send) {
+      send();
+      r.run(16);
+      const double peak = r.run(64);
+      r.run(800);
+      REQUIRE(sample.voices.empty());
+      return peak;
+    };
+    const double full = hit([&] { r.note(38, 127); });
+    REQUIRE(full > 0.01);
+    CHECK(std::abs(hit([&] { r.note(38, 32); }) / full - 32. / 127.) < 5e-3);
+    CHECK(std::abs(hit([&] { r.note2(38, 0xFFFF); }) / full - 1.) < 5e-3);
+    CHECK(std::abs(hit([&] { r.note2(38, 0x8000); }) / full - 64. / 127.) < 5e-3);
   });
 }
 

@@ -32,6 +32,11 @@ Minibang retains both channel and global Volume controls for compatibility.
 They multiply together; unlike Kabang's eight-channel mix, Minibang does not
 need separate channel balancing and master gain.
 
+## Kabang and Minibang velocity
+
+A hit's level is proportional to its velocity: full at 127, 6 dB below at 64.
+**Vel->Amp** comes on top of it, when the amplitude envelope is enabled.
+
 ## Kaboom electronic kits
 
 The default package's `Presets/Kaboom` collection includes these twenty

@@ -17,6 +17,7 @@ voice* DrumChannel::trigger(int ts, int vel_byte)
 
   voice& v = this->sample.trigger();
   double vel = vel_byte / 127.;
+  v.level = vel;
   v.ampl_track = vel * this->amp_envelop;
   v.filt_track = vel * this->filt_envelop;
   v.pitch_track = vel * this->pitch_envelop;

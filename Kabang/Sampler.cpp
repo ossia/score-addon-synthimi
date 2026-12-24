@@ -226,7 +226,7 @@ void sampler::process_frame(voice& v, double& out_l, double& out_r)
   // 3. Process
   filter(v, in_arr_d);
 
-  double gain = volume;
+  double gain = volume * v.level;
   if(v.fading)
   {
     gain *= v.fade;
