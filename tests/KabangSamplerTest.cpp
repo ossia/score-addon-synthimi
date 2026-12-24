@@ -19,18 +19,18 @@ namespace
 constexpr int rate = 48000;
 constexpr int block = 64;
 
-//! A sample of `channels` channels, channel c a sine of 500 * (c + 1) Hz
+//! A sample of `channels` channels, channel c a sine of `frequency` * (c + 1) Hz
 struct Sample
 {
   std::vector<std::vector<float>> data;
   std::vector<const float*> pointers;
-  Sample(int channels, int frames)
+  Sample(int channels, int frames, double frequency = 500.)
   {
     for(int c = 0; c < channels; c++)
     {
       auto& d = data.emplace_back(frames);
       for(int i = 0; i < frames; i++)
-        d[i] = 0.2f * std::sin(2. * 3.141592653589793 * 500. * (c + 1) * i / rate);
+        d[i] = 0.2f * std::sin(2. * 3.141592653589793 * frequency * (c + 1) * i / rate);
       pointers.push_back(d.data());
     }
   }
@@ -103,6 +103,23 @@ double peak(const std::vector<double>& x, std::size_t from = 0)
   for(std::size_t i = from; i < x.size(); i++)
     p = std::max(p, std::abs(x[i]));
   return p;
+}
+
+//! Of a sine, from its rising zero crossings
+double frequency(const std::vector<double>& x, std::size_t from, std::size_t to)
+{
+  double first = -1., last = -1.;
+  int periods = -1;
+  for(std::size_t i = from + 1; i < std::min(to, x.size()); i++)
+  {
+    if(x[i - 1] < 0. && x[i] >= 0.)
+    {
+      last = double(i) - x[i] / (x[i] - x[i - 1]);
+      if(periods++ < 0)
+        first = last;
+    }
+  }
+  return periods > 0 ? periods * rate / (last - first) : 0.;
 }
 }
 
@@ -227,6 +244,25 @@ TEST_CASE("Minibang plays the notes in tune with the sample's root", "[synthimi]
     CHECK(std::abs(channel.sample.voices.back()->pitch - ratio) < 1e-6);
     rig.note(0x80, key, 0);
     rig.render(rate / 2);
+  }
+}
+
+TEST_CASE("Minibang sounds an octave of its sample twelve keys away", "[synthimi][minibang]")
+{
+  Sample mono(1, rate, 220.);
+  for(auto [key, expected] :
+      {std::pair{38, 220.}, {50, 440.}, {26, 110.}, {45, 220. * std::exp2(7. / 12.)}})
+  {
+    Rig<kbng::Minibang> rig;
+    auto& channel = rig.synth->inputs.s1;
+    rig.load(channel, mono);
+    channel.midi_key.value = 38;
+    rig.note(0x90, key, 127);
+    rig.render(rate * 3 / 4);
+    const double hz = frequency(rig.l, rate / 4, rate * 3 / 4);
+    INFO("key " << key << ": " << hz << " Hz, expected " << expected);
+    // The stretcher alone is up to 1.3% off on such low sines, a semitone is 6%
+    CHECK(std::abs(hz / expected - 1.) < 0.015);
   }
 }
 
