@@ -24,6 +24,7 @@ namespace kbng
 {
 struct voice
 {
+  double level{1.};
   double ampl_track{};
   double filt_track{};
   double pitch_track{};

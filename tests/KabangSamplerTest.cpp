@@ -268,6 +268,89 @@ TEST_CASE("Minibang sounds an octave of its sample twelve keys away", "[synthimi
 
 namespace
 {
+double rms(const std::vector<double>& x, std::size_t from, std::size_t to)
+{
+  double sum = 0.;
+  for(std::size_t i = from; i < to; i++)
+    sum += x[i] * x[i];
+  return std::sqrt(sum / double(to - from));
+}
+
+//! The level of a held note at `velocity`
+template <typename Synth>
+double level(int velocity, bool envelope, float vel_to_amp, float pitch)
+{
+  Sample mono(1, rate);
+  Rig<Synth> rig;
+  auto& channel = rig.synth->inputs.s1;
+  rig.load(channel, mono);
+  channel.amp_env_enable.value = envelope;
+  channel.amp_envelop.value = vel_to_amp;
+  channel.pitch.value = pitch;
+  rig.note(0x90, 38, velocity);
+  rig.render(rate / 2);
+  return rms(rig.l, rate / 4, rate / 2);
+}
+
+template <typename Synth>
+void check_velocity()
+{
+  const double full = 0.2 / std::sqrt(2.);
+  for(bool envelope : {false, true})
+  {
+    INFO("amplitude envelope: " << envelope);
+    const double loudest = level<Synth>(127, envelope, 0.f, 1.f);
+    CHECK(std::abs(loudest / full - 1.) < 0.01);
+    for(int velocity : {1, 32, 64, 100})
+    {
+      const double ratio = level<Synth>(velocity, envelope, 0.f, 1.f) / loudest;
+      INFO("velocity " << velocity << ": " << ratio);
+      CHECK(std::abs(ratio - velocity / 127.) < 1e-4);
+    }
+  }
+
+  // Through the stretcher
+  const double pitched = level<Synth>(127, false, 0.f, 1.5f);
+  CHECK(pitched > 0.5 * full);
+  CHECK(std::abs(level<Synth>(64, false, 0.f, 1.5f) / pitched - 64. / 127.) < 1e-4);
+
+  // Vel->Amp still scales the envelope: by 1 + its amount at full velocity
+  for(float amount : {-0.5f, 1.f})
+  {
+    INFO("Vel->Amp " << amount);
+    CHECK(std::abs(level<Synth>(127, true, amount, 1.f) / full - (1. + amount)) < 0.02);
+    CHECK(level<Synth>(64, true, amount, 1.f) < level<Synth>(127, true, amount, 1.f));
+  }
+}
+}
+
+TEST_CASE("Kabang plays a hit at the level of its velocity", "[synthimi][kabang]")
+{
+  check_velocity<kbng::Kabang>();
+}
+
+TEST_CASE("Minibang plays a hit at the level of its velocity", "[synthimi][minibang]")
+{
+  check_velocity<kbng::Minibang>();
+}
+
+TEST_CASE("Kabang keeps the level of each voice", "[synthimi][kabang]")
+{
+  Sample mono(1, rate);
+  Rig<kbng::Kabang> rig;
+  auto& channel = rig.synth->inputs.s1;
+  rig.load(channel, mono);
+  // The same sine from three hits of one tick: the levels add up
+  for(int velocity : {127, 64, 32})
+    rig.note(0x90, 38, velocity);
+  rig.render(rate / 2);
+  REQUIRE(channel.sample.voices.size() == 3);
+  const double expected = 0.2 / std::sqrt(2.) * (127. + 64. + 32.) / 127.;
+  CHECK(std::abs(rms(rig.l, rate / 4, rate / 2) / expected - 1.) < 0.01);
+}
+
+namespace
+{
 template <typename Synth>
 void check_filter_release(int key)
 {
