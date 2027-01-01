@@ -37,6 +37,11 @@ public:
     pitch_env_amount pitch_amount_1;
     struct : halp::combobox_t<"Play Mode", PlayMode>
     {
+      struct range
+      {
+        std::string_view values[4]{"Poly", "Retrigger", "Mono", "Legato"};
+        PlayMode init = PlayMode::Retrigger;
+      };
       static constexpr int legacy_default() { return int(PlayMode::Poly); }
       halp_meta(
           description,

@@ -68,7 +68,7 @@ struct DrumChannel
   halp::time_chooser<"F. Release", halp::range{0.0001, 10., 0.25}> filt_release;
   halp::knob_f32<"Vel->Filt", halp::range{-1., 1., 0.}> filt_envelop;
 
-  halp::toggle<"Amp. Env"> amp_env_enable;
+  halp::toggle<"Amp. Env", halp::default_on_toggle> amp_env_enable;
   halp::time_chooser<"Attack", halp::range{0.0001, 1., 0.01}> amp_attack;
   halp::time_chooser<"Decay", halp::range{0.0001, 1., 0.05}> amp_decay;
   halp::knob_f32<"Sustain", halp::range{0., 1., 1.}> amp_sustain;
