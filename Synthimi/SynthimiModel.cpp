@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <iterator>
 
 #include <kfr/dsp/oscillators.hpp>
 #include <libremidi/message.hpp>
@@ -665,7 +666,8 @@ Frame Voice::run(Synthimi& synth)
 
   const double x0 = main.run(*this, synth) * main.ampl;
   Frame res = {x0, x0};
-  for (int i = 0; i < p.unison; i++)
+  const int count = std::clamp(p.unison.value, 0, int(std::size(unison)));
+  for (int i = 0; i < count; i++)
   {
     const double x = unison[i].run(*this, synth);
     res.l += unison[i].ampl * unison[i].pan * x;
