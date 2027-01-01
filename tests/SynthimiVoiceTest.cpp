@@ -143,6 +143,31 @@ TEST_CASE("Synthimi leaves the global rand() sequence alone", "[synthimi]")
   CHECK(std::rand() == expected);
 }
 
+TEST_CASE("Synthimi limits unison to the available subvoices", "[synthimi]")
+{
+  auto rig = std::make_unique<Rig>(256);
+  auto reference = std::make_unique<Rig>(256);
+  rig->on(60);
+  reference->on(60);
+
+  const auto compare = [&](int requested, int expected) {
+    CAPTURE(requested, expected);
+    rig->s.inputs.unison.value = requested;
+    reference->s.inputs.unison.value = expected;
+    rig->block();
+    REQUIRE(reference->block() > 0.);
+    CHECK(rig->l == reference->l);
+    CHECK(rig->r == reference->r);
+    CHECK(rig->s.inputs.unison.value == requested);
+  };
+  compare(-1, 0);
+  compare(8, 8);
+  const auto& unison = rig->s.voices.active.back().unison;
+  CHECK(unison[7].phase[0] != 0.);
+  CHECK(unison[8].phase[0] == 0.);
+  compare(37, 16);
+}
+
 TEST_CASE("Synthimi spreads its unison voices around the centre", "[synthimi]")
 {
   auto rig = std::make_unique<Rig>();
