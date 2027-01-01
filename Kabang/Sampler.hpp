@@ -19,9 +19,16 @@
 #include <cinttypes>
 #include <functional>
 #include <memory>
+#include <optional>
 
 namespace kbng
 {
+struct midi_key
+{
+  uint8_t note{}, channel{};
+  bool operator==(const midi_key&) const = default;
+};
+
 struct voice
 {
   double level{1.};
@@ -37,6 +44,7 @@ struct voice
   double lpRes{};
   double hpCutoff{};
   double hpRes{};
+  midi_key key{};
   bool amp_envelope{};
   bool flt_envelope{};
   bool pitch_envelope{};
@@ -54,11 +62,20 @@ struct voice
   //! Whether this note goes through rubberBand: decided at its start, as the
   //! stretcher may arrive while it plays
   bool stretched{};
+  //! Keep the stretcher in the signal path through unity on a legato line.
+  bool continuous_pitch{};
   //! All of the sample has come out
   bool played_out{};
   //! Taken by a newer hit: fading out, then free
   bool fading{};
   double fade{1.};
+
+  void release()
+  {
+    amp_adsr.release();
+    pitch_adsr.release();
+    filt_adsr.release();
+  }
 };
 
 struct sampler
@@ -96,6 +113,8 @@ struct sampler
   double prepared_rate{};
   bool stretchers_requested{};
 
+  //! Fade out a key (Retrigger) or the entire channel (Mono).
+  void choke(std::optional<midi_key> key = {});
   voice& trigger();
 
   void filter(voice& v, double* (&arr)[2]);

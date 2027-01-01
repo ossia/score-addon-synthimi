@@ -28,6 +28,7 @@
 #include <score_test/Document.hpp>
 
 #include <memory>
+#include <vector>
 
 namespace
 {
@@ -51,7 +52,7 @@ UuidKey<T> key_of(const rapidjson::Value& uuid)
 void check_upgrade(
     const score::GUIApplicationContext& ctx, const char* file,
     const ossia::flat_set<QString>& time_choosers, std::size_t expected_count,
-    std::size_t added_controls)
+    const std::vector<std::pair<QString, ossia::value>>& added_controls)
 {
   const QByteArray bytes = fixture(file);
   REQUIRE(!bytes.isEmpty());
@@ -72,14 +73,15 @@ void check_upgrade(
 
   const auto& ports = ctx.interfaces<Process::PortFactoryList>();
   const auto& saved_inlets = json["Inlets"].GetArray();
-  REQUIRE(loaded->inlets().size() == saved_inlets.Size() + added_controls);
+  REQUIRE(loaded->inlets().size() == saved_inlets.Size() + added_controls.size());
   // Controls added since come after the saved ones, at their defaults
   for(std::size_t i = saved_inlets.Size(); i < loaded->inlets().size(); i++)
   {
-    auto* amount = qobject_cast<Process::ControlInlet*>(loaded->inlets()[i]);
-    REQUIRE(amount);
-    CHECK(amount->name() == QStringLiteral("Pitch Env Amount (st)"));
-    CHECK(amount->value() == ossia::value{24.f});
+    auto* extra = qobject_cast<Process::ControlInlet*>(loaded->inlets()[i]);
+    REQUIRE(extra);
+    const auto& [added_name, added_value] = added_controls[i - saved_inlets.Size()];
+    CHECK(extra->name() == added_name);
+    CHECK(extra->value() == added_value);
   }
 
   std::size_t upgraded = 0;
@@ -132,7 +134,7 @@ TEST_CASE("Kaboom: decays saved as log knobs load as time choosers", "[synthimi]
         ctx, "kaboom-before-time-choosers.json",
         {"P. Decay", "Decay", "Shake", "FM I.Dec", "Flam Time", "N. Decay", "Attack",
          "A. Decay"},
-        64, 0);
+        64, {});
   });
 }
 
@@ -144,7 +146,7 @@ TEST_CASE(
         ctx, "minibang-before-time-choosers.json",
         {"P. Attack", "P. Decay", "P. Release", "F. Attack", "F. Decay", "F. Release",
          "Attack", "Decay", "Release"},
-        9, 1);
+        9, {{QStringLiteral("Pitch Env Amount (st)"), 24.f}, {QStringLiteral("Play Mode"), 0}});
   });
 }
 

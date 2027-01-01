@@ -101,11 +101,7 @@ void Kabang::operator()(halp::tick t)
         if(msg.bytes[1] == channel.midi_key)
         {
           for(auto& voice : channel.sample.voices)
-          {
-            voice->amp_adsr.release();
-            voice->pitch_adsr.release();
-            voice->filt_adsr.release();
-          }
+            voice->release();
         }
       });
     }
@@ -128,41 +124,109 @@ void Kabang::operator()(halp::tick t)
   });
 }
 
-void Minibang::operator()(halp::tick t)
+float Minibang::pitch_ratio(midi_key key) const
 {
-  for(auto& msg : inputs.midi)
-  {
-    if(msg.bytes.size() < 3)
-      continue;
+  return std::exp2(float(key.note - inputs.s1.midi_key.value) / 12.f);
+}
 
-    auto m = libremidi::message{{msg.bytes[0], msg.bytes[1], msg.bytes[2]}};
-    if(m.get_message_type() == libremidi::message_type::NOTE_ON && msg.bytes[2] != 0)
+void Minibang::retune(voice& v, midi_key key)
+{
+  v.key = key;
+  v.pitch = inputs.s1.pitch.value * pitch_ratio(key);
+  v.continuous_pitch = true;
+}
+
+void Minibang::note_on(midi_key key, int velocity)
+{
+  auto& channel = inputs.s1;
+  if(!channel.sample || channel.sample.soundfile.rate <= 0)
+    return;
+  auto& voices = channel.sample.voices;
+  const auto mode = inputs.play_mode.value;
+  const bool mono = mode == PlayMode::Mono || mode == PlayMode::Legato;
+  if(mono)
+  {
+    // A one-shot may have finished, or the sample been replaced, since the
+    // last MIDI event. Never bring a key from that line back into this one.
+    if(voices.empty() || voices.back()->played_out || voices.back()->fading)
+      held.clear();
+    const bool connected = !held.empty() && held.back() != key;
+    held.erase(std::remove(held.begin(), held.end(), key), held.end());
+    held.push_back(key);
+    if(mode == PlayMode::Legato && connected)
     {
-      // Input is the key the sample sounds at; the others, equal-tempered from it
-      const int root = this->inputs.s1.midi_key.value;
-      const float pitch_ratio = std::exp2(float(msg.bytes[1] - root) / 12.f);
-      auto& channel = this->inputs.s1;
-      if(auto* v = channel.trigger(msg.timestamp, pitch_ratio, msg.bytes[2]))
-        v->pitch_amount = this->inputs.pitch_amount_1.value;
+      retune(*voices.back(), key);
+      return;
     }
-    else if(m.get_message_type() == libremidi::message_type::NOTE_OFF
-            || (m.get_message_type() == libremidi::message_type::NOTE_ON
-                && msg.bytes[2] == 0))
+    channel.sample.choke();
+  }
+  else if(mode == PlayMode::Retrigger)
+    channel.sample.choke(key);
+
+  if(auto* v = channel.trigger(0, pitch_ratio(key), velocity))
+  {
+    v->key = key;
+    v->pitch_amount = inputs.pitch_amount_1.value;
+    if(mono)
     {
-      for_each_channel([&msg](DrumChannel& channel) {
-        {
-          for(auto& voice : channel.sample.voices)
-          {
-            voice->amp_adsr.release();
-            voice->pitch_adsr.release();
-            voice->filt_adsr.release();
-          }
-        }
-      });
+      // A line that can change pitch must keep reading through RubberBand,
+      // including at the root: its input cursor runs ahead of its output.
+      v->continuous_pitch = mode == PlayMode::Legato || held.size() > 1;
     }
   }
-  for_each_channel([&](DrumChannel& channel) {
-    channel.run(t.frames, 2, outputs.audio.samples, inputs.volume);
-  });
+}
+
+void Minibang::note_off(midi_key key)
+{
+  held.erase(std::remove(held.begin(), held.end(), key), held.end());
+  for(auto* v : inputs.s1.sample.voices)
+  {
+    if(v->key != key || v->fading || v->played_out)
+      continue;
+    if(held.empty())
+      v->release();
+    else
+    {
+      // Return to the newest key still down without striking it again.
+      retune(*v, held.back());
+    }
+  }
+}
+
+void Minibang::operator()(halp::tick t)
+{
+  if(inputs.play_mode.value == PlayMode::Poly
+     || inputs.play_mode.value == PlayMode::Retrigger)
+    held.clear();
+
+  // Render up to each event before changing a sounding voice. A delay on
+  // the new hit alone would start the old one's fade or release too early.
+  int pos = 0;
+  auto render_to = [&](int end) {
+    if(end <= pos)
+      return;
+    if(!inputs.s1.sample.voices.empty())
+    {
+      double* out[]{outputs.audio.samples[0] + pos, outputs.audio.samples[1] + pos};
+      inputs.s1.run(end - pos, 2, out, inputs.volume);
+    }
+    pos = end;
+  };
+  for(const auto& msg : inputs.midi)
+  {
+    const auto& b = msg.bytes;
+    if(b.size() < 3 || b[1] >= 128 || b[2] >= 128)
+      continue;
+    const int type = b[0] & 0xf0;
+    if(type != 0x90 && type != 0x80)
+      continue;
+    render_to(int(std::clamp<int64_t>(msg.timestamp, pos, t.frames)));
+    const midi_key key{b[1], uint8_t(b[0] & 0x0f)};
+    if(type == 0x90 && b[2] != 0)
+      note_on(key, b[2]);
+    else
+      note_off(key);
+  }
+  render_to(t.frames);
 }
 }

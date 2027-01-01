@@ -509,3 +509,198 @@ TEST_CASE("Kabang fades out the voice a hit steals", "[synthimi][kabang]")
   rig.render(block * 4);
   CHECK(channel.sample.voices.size() == 8);
 }
+
+TEST_CASE("Minibang releases only the matching key and channel at the note offset",
+          "[synthimi][minibang]")
+{
+  Sample mono(1, rate);
+  Rig<kbng::Minibang> rig;
+  auto& channel = rig.synth->inputs.s1;
+  rig.load(channel, mono);
+  channel.amp_env_enable.value = true;
+  channel.amp_release.value = 0.001f;
+  rig.note(0x90, 38, 100);
+  rig.note(0x91, 38, 100);
+  rig.note(0x90, 50, 100);
+  rig.render(1024);
+  rig.note(0x90, 38, 0, block - 1);
+  rig.render(block);
+  auto& voices = channel.sample.voices;
+  REQUIRE(voices.size() == 3);
+  CHECK(voices[0]->amp_adsr.released());
+  CHECK_FALSE(voices[1]->amp_adsr.released());
+  CHECK_FALSE(voices[2]->amp_adsr.released());
+  rig.render(2 * block);
+  CHECK(voices.size() == 2);
+}
+
+TEST_CASE("Minibang layers hits or replaces just the repeated key", "[synthimi][minibang]")
+{
+  using Mode = kbng::Minibang::PlayMode;
+  Sample mono(1, rate);
+  Rig<kbng::Minibang> rig;
+  auto& in = rig.synth->inputs;
+  rig.load(in.s1, mono);
+  CHECK(in.play_mode.value == Mode::Poly);
+  in.s1.amp_env_enable.value = false;
+  auto& voices = in.s1.sample.voices;
+  rig.note(0x91, 38, 100);
+  rig.note(0x90, 50, 100);
+  rig.note(0x90, 38, 100);
+  rig.note(0x90, 38, 100, 17);
+  rig.render(block);
+  REQUIRE(voices.size() == 4);
+  in.play_mode.value = Mode::Retrigger;
+  rig.note(0x90, 38, 80, 31);
+  rig.render(block);
+  REQUIRE(voices.size() == 5);
+  CHECK(voices[2]->fading);
+  CHECK(voices[3]->fading);
+  CHECK(voices.back()->position == block - 31);
+  rig.render(3 * block);
+  REQUIRE(voices.size() == 3);
+  CHECK(voices[0]->key.channel == 1);
+  CHECK(voices[1]->key.note == 50);
+
+  // Even when the pool fills mid-fade, keep the unrelated voices.
+  g_allocs = 0;
+  g_watch = true;
+  for(int i = 0; i < 16; ++i)
+  {
+    rig.note(0x90, 38, 100);
+    rig.render(8);
+  }
+  g_watch = false;
+  CHECK(g_allocs == 0);
+  rig.render(3 * block);
+  REQUIRE(voices.size() == 3);
+  CHECK(voices[0]->key.channel == 1);
+  CHECK(voices[1]->key.note == 50);
+}
+
+TEST_CASE("Minibang mono restarts at the event and fades the previous one-shot",
+          "[synthimi][minibang]")
+{
+  Sample mono(1, rate);
+  Rig<kbng::Minibang> rig, reference;
+  for(auto* r : {&rig, &reference})
+  {
+    auto& in = r->synth->inputs;
+    r->load(in.s1, mono);
+    in.play_mode.value = kbng::Minibang::PlayMode::Mono;
+    in.s1.amp_env_enable.value = false;
+    r->note(0x90, 38, 100);
+    r->render(1024);
+  }
+  rig.note(0x90, 38, 100, 47);
+  rig.render(block);
+  reference.render(block);
+  CHECK(std::equal(rig.l.begin(), rig.l.begin() + 1024 + 47, reference.l.begin()));
+  auto& voices = rig.synth->inputs.s1.sample.voices;
+  REQUIRE(voices.size() == 2);
+  CHECK(voices.front()->fading);
+  CHECK(voices.back()->position == block - 47);
+  rig.render(256);
+  REQUIRE(voices.size() == 1);
+  CHECK(largest_step(rig.l, 1024, rig.l.size()) < 2.1 * largest_step(rig.l, 0, 1024));
+  rig.note(0x91, 50, 100);
+  rig.note(0x80, 38, 0, 10);
+  rig.render(256);
+  REQUIRE(voices.size() == 1);
+  CHECK(voices.back()->position == 256);
+  CHECK(voices.back()->pitch == 2.);
+  CHECK_FALSE(voices.back()->amp_adsr.released());
+}
+
+TEST_CASE("Minibang legato keeps playing through the root and returns to held notes",
+          "[synthimi][minibang]")
+{
+  Sample mono(1, rate);
+  Rig<kbng::Minibang> rig;
+  auto& in = rig.synth->inputs;
+  rig.load(in.s1, mono);
+  in.play_mode.value = kbng::Minibang::PlayMode::Legato;
+  in.s1.amp_env_enable.value = true;
+  auto& voices = in.s1.sample.voices;
+  rig.note(0x90, 38, 100);
+  rig.render(4096);
+  REQUIRE(voices.size() == 1);
+  auto* line = voices.back();
+  rig.note(0x91, 50, 90, 23);
+  rig.render(4096);
+  REQUIRE(voices.size() == 1);
+  CHECK(voices.back() == line);
+  CHECK(line->position == 8192);
+  CHECK(line->rubberBand->getPitchScale() == 2.);
+  CHECK(peak(rig.l, 6000) > 0.05);
+  rig.note(0x90, 26, 90);
+  rig.note(0x91, 50, 0, 13); // no longer the top key
+  rig.render(block);
+  CHECK(line->pitch == 0.5);
+  rig.note(0x80, 26, 0);
+  rig.render(block);
+  CHECK(line->rubberBand->getPitchScale() == 1.);
+  CHECK_FALSE(line->amp_adsr.released());
+  rig.note(0x80, 38, 0);
+  rig.render(block);
+  CHECK(line->amp_adsr.released());
+  rig.note(0x90, 50, 100);
+  rig.render(256);
+  REQUIRE(voices.size() == 1);
+  CHECK(voices.back()->position == 256);
+
+  // A new sample cannot inherit the last sample's keys.
+  rig.load(in.s1, mono);
+  rig.note(0x90, 38, 100);
+  rig.render(block);
+  rig.note(0x80, 38, 0);
+  rig.render(block);
+  REQUIRE(voices.size() == 1);
+  CHECK(voices.back()->amp_adsr.released());
+}
+
+TEST_CASE("Simultaneous Minibang retriggers have only one attack", "[synthimi][minibang]")
+{
+  using Mode = kbng::Minibang::PlayMode;
+  Sample mono(1, rate);
+  for(auto mode : {Mode::Retrigger, Mode::Mono})
+  {
+    Rig<kbng::Minibang> rig, reference;
+    for(auto* r : {&rig, &reference})
+    {
+      auto& in = r->synth->inputs;
+      r->load(in.s1, mono);
+      in.play_mode.value = mode;
+      in.s1.amp_env_enable.value = false;
+      r->note(0x90, 38, 100, 19);
+    }
+    rig.note(0x90, 38, 100, 19);
+    rig.render(block);
+    reference.render(block);
+    CHECK(rig.l == reference.l);
+    CHECK(rig.synth->inputs.s1.sample.voices.size() == 1);
+  }
+}
+
+TEST_CASE("A recycled Minibang mono voice restarts with a clean attack", "[synthimi][minibang]")
+{
+  Sample mono(1, rate);
+  Rig<kbng::Minibang> rig;
+  auto& in = rig.synth->inputs;
+  rig.load(in.s1, mono);
+  in.play_mode.value = kbng::Minibang::PlayMode::Mono;
+  in.s1.amp_env_enable.value = false;
+  for(int hit = 0; hit < 3; ++hit)
+  {
+    rig.note(0x90, 38, 100);
+    rig.render(277);
+  }
+  // The third hit reuses the first hit's slot. Once the second hit's 3 ms
+  // fade is over, the third hit alone must sound like the first one.
+  REQUIRE(in.s1.sample.voices.size() == 1);
+  double error = 0.;
+  for(int i = 145; i < 277; ++i)
+    error = std::max(error, std::abs(rig.l[2 * 277 + i] - rig.l[i]));
+  // DSPFilters adds an alternating 1e-8 to prevent denormals.
+  CHECK(error < 1e-7);
+}

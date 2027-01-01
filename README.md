@@ -28,9 +28,26 @@ The sampler uses RubberBand's `OptionPitchHighConsistency` for changing pitch
 ratios. This remains windowed, duration-preserving pitch shifting, not
 sample-accurate variable-rate playback.
 
-Minibang retains both channel and global Volume controls for compatibility.
-They multiply together; unlike Kabang's eight-channel mix, Minibang does not
-need separate channel balancing and master gain.
+## Minibang play modes
+
+Set **Root** to the MIDI note that plays the sample at its original pitch.
+**Trim** and **Master** are the channel and global Volume controls; their gains
+multiply. The three envelope rows share Attack, Decay, Sustain, Release and
+Velocity columns.
+
+Choose **Mode** (the **Play Mode** inlet) for the next hit:
+
+- **Poly** (default): layer up to eight hits, including repeated notes.
+- **Retrigger**: restart the sample on the same note and MIDI channel. Other
+  notes keep playing.
+- **Mono**: restart the sample and envelopes on every hit, across all channels.
+- **Legato**: overlapping keys change pitch without restarting the sample or
+  envelopes. Repeating the current key starts a fresh hit.
+
+In Mono and Legato the last key held wins. Releasing it returns to the previous
+held key without a new attack. Replaced hits fade out over 3 ms. Note-off
+releases the matching envelopes; with the Amp envelope off, the sample plays
+as a one-shot until it ends or is replaced.
 
 ## Kabang and Minibang velocity
 

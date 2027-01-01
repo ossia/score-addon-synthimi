@@ -2,6 +2,7 @@
 // while it plays gets the stretchers of its voices off the audio thread, from
 // prepare() or from the processor's worker, and plays pitched.
 #include <Kabang/Kabang.hpp>
+#include <Kabang/Minibang.hpp>
 
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
@@ -42,7 +43,8 @@
 
 namespace
 {
-constexpr auto kUuid = "d6cd303e-c851-4655-806e-6c344cade2ae";
+constexpr auto kMinibang = "686cb911-42ad-4bc6-a058-1962e746367f";
+constexpr auto kKabang = "d6cd303e-c851-4655-806e-6c344cade2ae";
 
 //! A mono 16-bit WAV: one second of a 500 Hz sine
 void writeWav(const QString& path, int rate)
@@ -87,9 +89,10 @@ struct Running
   static constexpr int block = 64;
   int64_t frame{};
 
-  kbng::Kabang& object()
+  template <typename Synth = kbng::Kabang>
+  Synth& object()
   {
-    return static_cast<oscr::safe_node<kbng::Kabang>&>(*node).impl.effect;
+    return static_cast<oscr::safe_node<Synth>&>(*node).impl.effect;
   }
 
   ossia::midi_port& midi()
@@ -147,14 +150,14 @@ struct Running
 };
 
 template <typename Before, typename F>
-void withKabang(Before&& before, F&& f)
+void withSampler(const char* uuid, Before&& before, F&& f)
 {
   score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
-    auto* proc = score::test::add_process(*doc, kUuid, {});
+    auto* proc = score::test::add_process(*doc, uuid, {});
     if(!proc)
-      SKIP("Kabang is not built");
+      SKIP("Sampler is not built");
     before(*proc);
     auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
     plug.reload(true, score::test::base_interval(*doc));
@@ -169,6 +172,12 @@ void withKabang(Before&& before, F&& f)
     Running r{plug, it->second->node};
     f(*proc, r);
   });
+}
+
+template <typename Before, typename F>
+void withKabang(Before&& before, F&& f)
+{
+  withSampler(kKabang, before, f);
 }
 
 void playPitched(Process::ProcessModel& proc, Running& r)
@@ -252,5 +261,39 @@ TEST_CASE("Kabang: a sample loaded while it plays gets its stretchers from the w
     REQUIRE(sample.channels() == 1);
     REQUIRE(sample.has_stretchers());
     playPitched(proc, r);
+  });
+}
+
+TEST_CASE("Minibang: the Play Mode inlet switches a running sampler to legato",
+          "[synthimi][minibang]")
+{
+  QTemporaryDir dir;
+  const QString wav = dir.filePath("sample.wav");
+  writeWav(wav, 48000);
+  withSampler(
+      kMinibang,
+      [&](Process::ProcessModel& proc) { control(proc, "Drum").setValue(wav.toStdString()); },
+      [&](Process::ProcessModel& proc, Running& r) {
+    auto& voices = r.object<kbng::Minibang>().inputs.s1.sample.voices;
+    auto& mode = control(proc, "Play Mode");
+    CHECK(mode.value() == ossia::value{0});
+    r.note(38, 100);
+    r.note(38, 100);
+    CHECK(r.run(16) > 0.01);
+    REQUIRE(voices.size() == 2);
+    mode.setValue(int(kbng::Minibang::PlayMode::Legato));
+    r.run(1);
+    r.note(38, 100);
+    CHECK(r.run(32) > 0.01);
+    REQUIRE(voices.size() == 1);
+    auto* line = voices.back();
+    r.note(50, 100);
+    CHECK(r.run(64) > 0.01);
+    REQUIRE(voices.size() == 1);
+    CHECK(voices.back() == line);
+    CHECK(line->rubberBand->getPitchScale() == 2.);
+    r.note(50, 0);
+    r.run(1);
+    CHECK(line->rubberBand->getPitchScale() == 1.);
   });
 }
