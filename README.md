@@ -54,6 +54,23 @@ as a one-shot until it ends or is replaced.
 A hit's level is proportional to its velocity: full at 127, 6 dB below at 64.
 **Vel->Amp** comes on top of it, when the amplitude envelope is enabled.
 
+## Kaboom retrigger
+
+Choose **Retrigger** in each drum's strike controls. It applies at the next
+strike, including the play button and each repeat of a flam.
+
+- **Reset** (new drums): start each hit cleanly. Try this on electronic kicks
+  and snares if certain notes in a fast pattern seem to disappear.
+- **Damped**: keep a quarter of the previous vibration for a more connected
+  roll. Try it on toms, skins and hand percussion.
+- **Accumulate**: excite the still-ringing drum. Useful for cymbals and gongs;
+  the previous vibration can reinforce or cancel the next hit. Older presets
+  and documents without these controls use this original behavior.
+
+Reset and Damped smooth the join over 1 ms. **Attack** shapes the body, while
+**Transient** lets the velocity-sensitive beater through immediately. Set
+Transient to zero for a soft swell. FM oscillators restart in all three modes.
+
 ## Kaboom electronic kits
 
 The default package's `Presets/Kaboom` collection includes these twenty

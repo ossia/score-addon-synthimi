@@ -7,6 +7,7 @@
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortFactory.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
+#include <Process/Preset.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
 
@@ -134,7 +135,7 @@ TEST_CASE("Kaboom: decays saved as log knobs load as time choosers", "[synthimi]
         ctx, "kaboom-before-time-choosers.json",
         {"P. Decay", "Decay", "Shake", "FM I.Dec", "Flam Time", "N. Decay", "Attack",
          "A. Decay"},
-        64, {});
+        64, {8, {QStringLiteral("Retrigger"), 2}}); // Accumulate
   });
 }
 
@@ -212,5 +213,43 @@ TEST_CASE(
         CHECK(restored_control->value() == control->value());
       }
     }
+  });
+}
+
+TEST_CASE("Kaboom: only legacy kits default to Accumulate", "[synthimi][kaboom]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& processes = ctx.interfaces<Process::ProcessFactoryList>();
+    const auto json = readJson(fixture("kaboom-before-time-choosers.json"));
+    auto* factory = processes.get(key_of<Process::ProcessModel>(json["uuid"]));
+    if(!factory)
+      SKIP("Kaboom is not built");
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    std::unique_ptr<Process::ProcessModel> drum{factory->make(
+        TimeVal::fromMsecs(1000.), {}, Id<Process::ProcessModel>{0},
+        doc->context(), &doc->model())};
+    REQUIRE(drum);
+    const int first = json["Inlets"].Size();
+    REQUIRE(drum->inlets().size() == first + 8);
+    Process::ControlInlet* modes[8];
+    for(int i = 0; i < 8; ++i)
+    {
+      auto* port = drum->inlet(Id<Process::Port>{first + i});
+      modes[i] = qobject_cast<Process::ControlInlet*>(port);
+      REQUIRE(modes[i]);
+      CHECK(modes[i]->name() == QStringLiteral("Retrigger"));
+      CHECK(modes[i]->value() == ossia::value{0}); // Reset
+      modes[i]->setValue(i % 3);
+    }
+    auto current = drum->savePreset();
+    auto legacy = current;
+    legacy.data = R"([[1,{"Float":0.5}]])";
+    drum->loadPreset(legacy);
+    for(auto* mode : modes)
+      CHECK(mode->value() == ossia::value{2});
+    drum->loadPreset(current);
+    for(int i = 0; i < 8; ++i)
+      CHECK(modes[i]->value() == ossia::value{i % 3});
   });
 }
