@@ -242,7 +242,7 @@ endif()
 # and -fno-lto so the inliner actually runs here rather than at link time.
 if("${CMAKE_CXX_COMPILER_ID}" MATCHES ".*Clang")
   set_property(SOURCE "${CMAKE_BINARY_DIR}/kaboom_avnd.cpp" APPEND PROPERTY
-    COMPILE_OPTIONS -fno-lto -mllvm -inline-threshold=40)
+    COMPILE_OPTIONS -fno-lto -fno-whole-program-vtables -mllvm -inline-threshold=40)
 endif()
 
 # Kabang and Minibang, moved here from avendish's examples: they are score
@@ -289,7 +289,7 @@ avnd_score_plugin_add(
 # Minibang is the reduced variant -- 4 ports against 45 -- and does not need it.
 if("${CMAKE_CXX_COMPILER_ID}" MATCHES ".*Clang")
   set_property(SOURCE "${CMAKE_BINARY_DIR}/kabang_avnd.cpp" APPEND PROPERTY
-    COMPILE_OPTIONS -fno-lto -mllvm -inline-threshold=40)
+    COMPILE_OPTIONS -fno-lto -fno-whole-program-vtables -mllvm -inline-threshold=40)
 endif()
 endif()
 
