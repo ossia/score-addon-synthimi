@@ -67,6 +67,26 @@ void sampler::install(stretchers& made, double rate) noexcept
     voice_pool[i].rubberBand = std::move(made[i]);
 }
 
+void sampler::choke(std::optional<midi_key> key)
+{
+  for(auto it = voices.begin(); it != voices.end();)
+  {
+    auto* v = *it;
+    if(!key || v->key == *key)
+    {
+      // Two hits at the same offset: there is no previous audio to fade.
+      if(v->position == 0)
+      {
+        available_voices.push_back(v);
+        it = voices.erase(it);
+        continue;
+      }
+      v->fading = true;
+    }
+    ++it;
+  }
+}
+
 voice& sampler::trigger()
 {
   // Every voice sounding: the oldest fades out over 3 ms, cut it would click
@@ -89,9 +109,11 @@ voice& sampler::trigger()
   voice* ptr{};
   if(BOOST_UNLIKELY(available_voices.empty()))
   {
-    // A second hit while the last one taken still fades out: that one goes
-    ptr = voices.front();
-    voices.erase(voices.begin());
+    // A same-key retrigger may have taken a voice other than the oldest.
+    auto it
+        = std::find_if(voices.begin(), voices.end(), [](voice* v) { return v->fading; });
+    ptr = *it;
+    voices.erase(it);
   }
   else
   {
@@ -101,6 +123,10 @@ voice& sampler::trigger()
   ptr->fading = false;
   ptr->fade = 1.;
 
+  // The slot may still hold filter history from a hit faded out mid-sample.
+  ptr->lowpassFilter.reset();
+  ptr->highpassFilter.reset();
+  ptr->continuous_pitch = false;
   ptr->stretched = ptr->rubberBand != nullptr;
   if(ptr->stretched)
     ptr->rubberBand->reset();
@@ -151,14 +177,13 @@ void sampler::process_frame(voice& v, double& out_l, double& out_r)
   auto penv = v.pitch_adsr();
 
   auto end_of_sample = [&] {
-    v.amp_adsr.release();
-    v.pitch_adsr.release();
-    v.filt_adsr.release();
+    v.release();
     v.played_out = true;
   };
 
   // Process pitch envelope
-  const bool pitched = (v.pitch_envelope || v.pitch != 1.) && v.stretched;
+  const bool pitched
+      = v.stretched && (v.continuous_pitch || v.pitch_envelope || v.pitch != 1.);
   if(pitched)
     v.rubberBand->setPitchScale(
         pitch_scale(v.pitch, penv, v.pitch_amount, v.pitch_envelope, v.pitch_track));

@@ -7,6 +7,7 @@
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortFactory.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
+#include <Process/Preset.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
 
@@ -28,6 +29,7 @@
 #include <score_test/Document.hpp>
 
 #include <memory>
+#include <vector>
 
 namespace
 {
@@ -51,7 +53,7 @@ UuidKey<T> key_of(const rapidjson::Value& uuid)
 void check_upgrade(
     const score::GUIApplicationContext& ctx, const char* file,
     const ossia::flat_set<QString>& time_choosers, std::size_t expected_count,
-    std::size_t added_controls)
+    const std::vector<std::pair<QString, ossia::value>>& added_controls)
 {
   const QByteArray bytes = fixture(file);
   REQUIRE(!bytes.isEmpty());
@@ -72,14 +74,15 @@ void check_upgrade(
 
   const auto& ports = ctx.interfaces<Process::PortFactoryList>();
   const auto& saved_inlets = json["Inlets"].GetArray();
-  REQUIRE(loaded->inlets().size() == saved_inlets.Size() + added_controls);
+  REQUIRE(loaded->inlets().size() == saved_inlets.Size() + added_controls.size());
   // Controls added since come after the saved ones, at their defaults
   for(std::size_t i = saved_inlets.Size(); i < loaded->inlets().size(); i++)
   {
-    auto* amount = qobject_cast<Process::ControlInlet*>(loaded->inlets()[i]);
-    REQUIRE(amount);
-    CHECK(amount->name() == QStringLiteral("Pitch Env Amount (st)"));
-    CHECK(amount->value() == ossia::value{24.f});
+    auto* extra = qobject_cast<Process::ControlInlet*>(loaded->inlets()[i]);
+    REQUIRE(extra);
+    const auto& [added_name, added_value] = added_controls[i - saved_inlets.Size()];
+    CHECK(extra->name() == added_name);
+    CHECK(extra->value() == added_value);
   }
 
   std::size_t upgraded = 0;
@@ -132,7 +135,7 @@ TEST_CASE("Kaboom: decays saved as log knobs load as time choosers", "[synthimi]
         ctx, "kaboom-before-time-choosers.json",
         {"P. Decay", "Decay", "Shake", "FM I.Dec", "Flam Time", "N. Decay", "Attack",
          "A. Decay"},
-        64, 0);
+        64, {8, {QStringLiteral("Retrigger"), 2}}); // Accumulate
   });
 }
 
@@ -144,7 +147,7 @@ TEST_CASE(
         ctx, "minibang-before-time-choosers.json",
         {"P. Attack", "P. Decay", "P. Release", "F. Attack", "F. Decay", "F. Release",
          "Attack", "Decay", "Release"},
-        9, 1);
+        9, {{QStringLiteral("Pitch Env Amount (st)"), 24.f}, {QStringLiteral("Play Mode"), 0}});
   });
 }
 
@@ -210,5 +213,43 @@ TEST_CASE(
         CHECK(restored_control->value() == control->value());
       }
     }
+  });
+}
+
+TEST_CASE("Kaboom: only legacy kits default to Accumulate", "[synthimi][kaboom]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& processes = ctx.interfaces<Process::ProcessFactoryList>();
+    const auto json = readJson(fixture("kaboom-before-time-choosers.json"));
+    auto* factory = processes.get(key_of<Process::ProcessModel>(json["uuid"]));
+    if(!factory)
+      SKIP("Kaboom is not built");
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    std::unique_ptr<Process::ProcessModel> drum{factory->make(
+        TimeVal::fromMsecs(1000.), {}, Id<Process::ProcessModel>{0},
+        doc->context(), &doc->model())};
+    REQUIRE(drum);
+    const int first = json["Inlets"].Size();
+    REQUIRE(drum->inlets().size() == first + 8);
+    Process::ControlInlet* modes[8];
+    for(int i = 0; i < 8; ++i)
+    {
+      auto* port = drum->inlet(Id<Process::Port>{first + i});
+      modes[i] = qobject_cast<Process::ControlInlet*>(port);
+      REQUIRE(modes[i]);
+      CHECK(modes[i]->name() == QStringLiteral("Retrigger"));
+      CHECK(modes[i]->value() == ossia::value{0}); // Reset
+      modes[i]->setValue(i % 3);
+    }
+    auto current = drum->savePreset();
+    auto legacy = current;
+    legacy.data = R"([[1,{"Float":0.5}]])";
+    drum->loadPreset(legacy);
+    for(auto* mode : modes)
+      CHECK(mode->value() == ossia::value{2});
+    drum->loadPreset(current);
+    for(int i = 0; i < 8; ++i)
+      CHECK(modes[i]->value() == ossia::value{i % 3});
   });
 }

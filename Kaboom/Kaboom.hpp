@@ -903,6 +903,24 @@ struct CymbalNet
     cLines = -1;
   }
 
+  // The diffuser and the DC blocker ring too. Attenuating just the feedback
+  // lines would let another full-strength burst out after the next tap.
+  void dampTail(float gain) noexcept
+  {
+    for(auto& line : buf)
+      for(auto& x : line)
+        x *= gain;
+    for(auto& line : dbuf)
+      for(auto& x : line)
+        x *= gain;
+    for(auto& x : lp)
+      x *= gain;
+    dcx *= gain;
+    dcy *= gain;
+    env *= gain;
+    peak *= gain;
+  }
+
   void setCoeffs(
       float f0, float t60, float hfDamp, float structure, int nLines,
       float cascade, double sr) noexcept
@@ -1065,6 +1083,20 @@ enum class Engine : int
   Cymbal
 };
 
+enum class Retrigger : int
+{
+  Reset,
+  Damped,
+  Accumulate
+};
+
+struct RetriggerControl : halp::combobox_t<"Retrigger", Retrigger>
+{
+  // New instruments start in Reset. Documents and presets without this port
+  // must still play the original accumulating model, including its amp ramp.
+  static constexpr int legacy_default() { return int(Retrigger::Accumulate); }
+};
+
 enum class NoiseFilter : int
 {
   Lowpass = 0,
@@ -1102,6 +1134,13 @@ struct ChannelState
   AttackDecay ampEnv{};
   AttackDecay pitchEnv{};
   AttackDecay indexEnv{};
+
+  // Latched per strike, including every flam. A change to the control should
+  // not switch signal paths halfway through a contact.
+  Retrigger retrigger{};
+  float beaterGain{};
+  float previous{}, correction{};
+  int fadeRemaining{}, fadeLength{};
 
   float velocity{0.f};
   int ctrlCounter{0};
@@ -1244,6 +1283,9 @@ struct DrumChannel
     st.noiseFilt.reset();
     st.particleFilt.reset();
     st.shaper.reset();
+    st.ampEnv = {};
+    st.previous = st.correction = st.beaterGain = 0.f;
+    st.fadeRemaining = st.fadeLength = 0;
     st.running = false;
     st.ctrlCounter = 0;
     st.pendingCount = 0;
@@ -1291,8 +1333,52 @@ struct DrumChannel
     }
   }
 
-  void strike(ChannelState& st, float vel, double sr) const
+  // Adding a pulse to an oscillating mode can *remove* energy. At the
+  // opposite phase even the entire fundamental can vanish. Bound that old
+  // contribution before the new excitation, not the new excitation itself.
+  void dampPrevious(ChannelState& st, Retrigger mode) const noexcept
   {
+    constexpr float keep = 0.25f; // -12 dB in amplitude
+    if(mode == Retrigger::Reset)
+    {
+      st.bank.reset();
+      st.particles.reset();
+      st.particleFilt.reset();
+      st.noiseFilt.reset();
+      if(st.running && engine.value == Engine::Cymbal)
+        st.cym.reset();
+    }
+    else
+    {
+      for(auto& m : st.bank.modes)
+      {
+        m.re *= keep;
+        m.im *= keep;
+      }
+      st.bank.w1 *= keep;
+      st.particles.shakeEnergy *= keep * keep;
+      st.particles.sndLevel *= keep;
+      for(auto* filter : {&st.particleFilt, &st.noiseFilt})
+      {
+        filter->ic1 *= keep;
+        filter->ic2 *= keep;
+      }
+      if(st.running && engine.value == Engine::Cymbal)
+        st.cym.dampTail(keep);
+    }
+  }
+
+  void strike(ChannelState& st, float vel, double sr, Retrigger mode) const
+  {
+    st.retrigger = mode;
+    st.fadeRemaining = 0;
+    if(mode != Retrigger::Accumulate)
+    {
+      // Even an idle channel can have residual filter state.
+      dampPrevious(st, mode);
+      if(st.running)
+        st.fadeRemaining = st.fadeLength = std::max(1, int(0.001 * sr));
+    }
     st.velocity = vel;
     st.running = true;
     st.ctrlCounter = 0;
@@ -1322,8 +1408,14 @@ struct DrumChannel
     }
 
     st.ampEnv.set(amp_attack.value, amp_decay.value, sr);
-    // 1 ms
-    st.ampEnv.retrigger(ampPeak, 0.001f * float(sr));
+    if(mode == Retrigger::Accumulate)
+      st.ampEnv.retrigger(ampPeak, 0.001f * float(sr));
+    else
+    {
+      st.ampEnv.value = 0.f;
+      st.ampEnv.trigger(ampPeak);
+      st.beaterGain = ampPeak;
+    }
 
     st.pitchEnv.set(0.f, pitch_decay.value, sr);
     st.pitchEnv.trigger(1.f);
@@ -1331,9 +1423,7 @@ struct DrumChannel
     st.indexEnv.set(0.f, fm_index_decay.value, sr);
     st.indexEnv.trigger(1.f);
 
-    // A fresh strike on a still-ringing resonator should add energy, not
-    // reset it -- that is how a real drum behaves and it is what makes fast
-    // repeated hits sound connected rather than stuttered. So no bank reset.
+    // FM has no resonating state. It has always restarted both phases.
     if(engine.value == Engine::FM)
       st.fm.reset();
   }
@@ -1399,7 +1489,7 @@ struct DrumChannel
   // Render `frames` samples, accumulating into a stereo pair.
   void run(
       ChannelState& st, int frames, double* outL, double* outR, double sr,
-      double master) const
+      double master, Retrigger mode) const
   {
     // Nothing pending and nothing ringing: skip the channel entirely.
     if(!st.running && st.pendingCount == 0)
@@ -1440,7 +1530,7 @@ struct DrumChannel
       {
         if(st.pendingDelay[std::size_t(i)] <= 0)
         {
-          strike(st, st.pendingVel[std::size_t(i)], sr);
+          strike(st, st.pendingVel[std::size_t(i)], sr, mode);
           st.pendingDelay[std::size_t(i)]
               = st.pendingDelay[std::size_t(st.pendingCount - 1)];
           st.pendingVel[std::size_t(i)]
@@ -1525,10 +1615,37 @@ struct DrumChannel
       st.lvlSm += gSm * (lvlTarget - st.lvlSm);
       st.driveSm += gSm * (drivePre - st.driveSm);
 
-      float mix = tone + noiseAmt * noiseOut + transientAmt * click;
+      float mix = tone + noiseAmt * noiseOut;
+      float gain = amp;
+      if(st.retrigger != Retrigger::Accumulate && transientAmt > 0.f && click != 0.f)
+      {
+        // The beater has the strike's velocity and decay (including choke),
+        // but no attack ramp: the entire contact can be shorter than 1 ms.
+        // Factor out the larger envelope so both still share one Drive stage
+        // and a quiet hit does not change the amount of distortion.
+        st.beaterGain *= st.ampEnv.decayCoef;
+        if(st.beaterGain > amp)
+        {
+          gain = st.beaterGain;
+          mix *= amp / gain;
+        }
+        else if(gain > 0.f)
+          click *= st.beaterGain / gain;
+      }
+      mix += transientAmt * click;
       if(driveOn)
         mix = st.shaper.tick(mix * st.driveSm) * kDrivePost;
-      const float y = mix * amp * st.lvlSm;
+      float y = mix * gain * st.lvlSm;
+      if(st.fadeRemaining > 0)
+      {
+        // Crossfade the discontinuity, not the beater. Match the old output
+        // at the seam and fade only that offset to zero over 1 ms. This also
+        // handles another strike mid-fade without a second voice or delay.
+        if(st.fadeRemaining == st.fadeLength)
+          st.correction = st.previous - y;
+        y += st.correction * (float(st.fadeRemaining--) / float(st.fadeLength));
+      }
+      st.previous = y;
 
       outL[f] += double(y * gl);
       outR[f] += double(y * gr);
@@ -1542,9 +1659,8 @@ struct DrumChannel
       // long past audibility, because every running channel re-derives twelve
       // modes' coefficients (a pow, an exp, a sin and a cos each) every eighth
       // sample. The strict threshold was there for a reason -- freezing the
-      // bank mid-ring would leave stale energy to reappear under the next
-      // strike, since strike() deliberately does not reset it -- so clear the
-      // bank on the way out and the threshold can be as loose as inaudibility
+      // bank mid-ring would let stale energy reappear in Accumulate mode.
+      // Clear it on the way out and the threshold can be as loose as inaudibility
       // allows. At this point ampEnv is already below 1e-5, so the residue is
       // 1e-3 of a signal that is itself 100 dB down.
       if(st.pendingCount == 0 && st.ampEnv.done() && st.bank.energy() < 1e-6f
@@ -1559,20 +1675,20 @@ struct DrumChannel
 
   // ---------------------------------------------------------------- ui
   // Sections in signal order
+  struct summary
+  {
+    struct
+    {
+      halp_meta(layout, halp::layouts::hbox)
+      halp::custom_actions_item<Synthimi::PlayButton> play;
+      halp::display<&DrumChannel::engine> engine;
+    } row;
+  };
+
+  template <auto RetriggerPort>
   struct ui
   {
     halp_meta(layout, halp::layouts::hbox)
-
-    // Strip cell: play button, engine
-    struct summary
-    {
-      struct
-      {
-        halp_meta(layout, halp::layouts::hbox)
-        halp::custom_actions_item<Synthimi::PlayButton> play;
-        halp::display<&DrumChannel::engine> engine;
-      } row;
-    };
 
     struct
     {
@@ -1593,6 +1709,7 @@ struct DrumChannel
           halp::item<&DrumChannel::strike_vel, small_knob_as("Velocity")> strike_vel;
           halp::item<&DrumChannel::transient, small_knob_as("Transient")> transient;
         } knobs;
+        halp::item<RetriggerPort> retrigger;
       } strike;
 
       struct
@@ -1785,6 +1902,16 @@ public:
     DrumChannel s6;
     DrumChannel s7;
     DrumChannel s8;
+
+    // Append, never interleave: the 41 ports of each drum keep their ids.
+    RetriggerControl retrigger_1;
+    RetriggerControl retrigger_2;
+    RetriggerControl retrigger_3;
+    RetriggerControl retrigger_4;
+    RetriggerControl retrigger_5;
+    RetriggerControl retrigger_6;
+    RetriggerControl retrigger_7;
+    RetriggerControl retrigger_8;
   } inputs;
 
   struct
@@ -1896,8 +2023,12 @@ public:
       // The drums played from the UI start the block, after its notes at 0
       if(pos == 0 && pending_plays != 0)
         play_pending();
+      const Retrigger modes[]{
+          inputs.retrigger_1, inputs.retrigger_2, inputs.retrigger_3, inputs.retrigger_4,
+          inputs.retrigger_5, inputs.retrigger_6, inputs.retrigger_7, inputs.retrigger_8};
+      int i = 0;
       for_each_channel([&](const DrumChannel& c, ChannelState& st) {
-        c.run(st, end - pos, outL + pos, outR + pos, sr, inputs.volume);
+        c.run(st, end - pos, outL + pos, outR + pos, sr, inputs.volume, modes[i++]);
       });
       pos = end;
     };
@@ -1939,45 +2070,45 @@ public:
       halp_meta(layout, halp::layouts::strip_detail)
       halp_meta(background, halp::colors::background_mid)
 
-      struct : halp::recursive_group_item<&ins::s1, DrumChannel::ui>
+      struct : halp::recursive_group_item<&ins::s1, DrumChannel::ui<&ins::retrigger_1>>
       {
         halp_meta(name, "Drum 1")
-        DrumChannel::ui::summary summary;
+        DrumChannel::summary summary;
       } s1;
-      struct : halp::recursive_group_item<&ins::s2, DrumChannel::ui>
+      struct : halp::recursive_group_item<&ins::s2, DrumChannel::ui<&ins::retrigger_2>>
       {
         halp_meta(name, "Drum 2")
-        DrumChannel::ui::summary summary;
+        DrumChannel::summary summary;
       } s2;
-      struct : halp::recursive_group_item<&ins::s3, DrumChannel::ui>
+      struct : halp::recursive_group_item<&ins::s3, DrumChannel::ui<&ins::retrigger_3>>
       {
         halp_meta(name, "Drum 3")
-        DrumChannel::ui::summary summary;
+        DrumChannel::summary summary;
       } s3;
-      struct : halp::recursive_group_item<&ins::s4, DrumChannel::ui>
+      struct : halp::recursive_group_item<&ins::s4, DrumChannel::ui<&ins::retrigger_4>>
       {
         halp_meta(name, "Drum 4")
-        DrumChannel::ui::summary summary;
+        DrumChannel::summary summary;
       } s4;
-      struct : halp::recursive_group_item<&ins::s5, DrumChannel::ui>
+      struct : halp::recursive_group_item<&ins::s5, DrumChannel::ui<&ins::retrigger_5>>
       {
         halp_meta(name, "Drum 5")
-        DrumChannel::ui::summary summary;
+        DrumChannel::summary summary;
       } s5;
-      struct : halp::recursive_group_item<&ins::s6, DrumChannel::ui>
+      struct : halp::recursive_group_item<&ins::s6, DrumChannel::ui<&ins::retrigger_6>>
       {
         halp_meta(name, "Drum 6")
-        DrumChannel::ui::summary summary;
+        DrumChannel::summary summary;
       } s6;
-      struct : halp::recursive_group_item<&ins::s7, DrumChannel::ui>
+      struct : halp::recursive_group_item<&ins::s7, DrumChannel::ui<&ins::retrigger_7>>
       {
         halp_meta(name, "Drum 7")
-        DrumChannel::ui::summary summary;
+        DrumChannel::summary summary;
       } s7;
-      struct : halp::recursive_group_item<&ins::s8, DrumChannel::ui>
+      struct : halp::recursive_group_item<&ins::s8, DrumChannel::ui<&ins::retrigger_8>>
       {
         halp_meta(name, "Drum 8")
-        DrumChannel::ui::summary summary;
+        DrumChannel::summary summary;
       } s8;
     } drum_tabs;
 

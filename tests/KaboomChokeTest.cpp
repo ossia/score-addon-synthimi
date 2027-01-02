@@ -155,7 +155,7 @@ TEST_CASE("Kaboom chokes the group of every channel a key plays", "[synthimi][ka
 // A drum struck again while it rings: its amplitude envelope, which scales
 // what still rings of the previous strike, goes to the new peak in a ramp
 // of 1 ms, not in one sample.
-TEST_CASE("Kaboom's amplitude envelope has no step on a strike while it rings",
+TEST_CASE("Kaboom ramps the envelope of an accumulating strike while it rings",
           "[synthimi][kaboom]")
 {
   for(int second : {10, 127})
@@ -164,6 +164,7 @@ TEST_CASE("Kaboom's amplitude envelope has no step on a strike while it rings",
     INFO("velocity " << first << " then " << second);
     auto rig = std::make_unique<Rig>();
     auto& d = rig->kaboom.inputs.s1;
+    rig->kaboom.inputs.retrigger_1.value = kbm::Retrigger::Accumulate;
     auto& env = rig->kaboom.states[0].ampEnv;
     d.amp_decay.value = 2.f;
     rig->hit(d.midi_key.value, 0, first);
@@ -181,4 +182,115 @@ TEST_CASE("Kaboom's amplitude envelope has no step on a strike while it rings",
     CHECK(std::abs(prev - before) > 0.3f);
     CHECK(step < std::abs(prev - before) / 40.f);
   }
+}
+
+TEST_CASE("Kaboom retriggers the body even at a cancelling strike interval",
+          "[synthimi][kaboom]")
+{
+  // The original Deep Cellar membrane, without the direct click. At 150 BPM
+  // the sixth eighth-note impulse nearly cancels the previous vibration.
+  for(auto mode : {kbm::Retrigger::Reset, kbm::Retrigger::Damped,
+                   kbm::Retrigger::Accumulate})
+  {
+    INFO("mode " << int(mode));
+    auto rig = std::make_unique<Rig>();
+    auto& in = rig->kaboom.inputs;
+    in.retrigger_1.value = mode;
+    auto& d = in.s1;
+    d.midi_key.value = 35; // Isolate this voice: all eight default to key 36.
+    d.modes.value = 1;
+    d.pitch.value = 34.f;
+    d.pitch_env.value = 18.f;
+    d.pitch_decay.value = 0.04f;
+    d.decay.value = 5.70836f;
+    d.tension.value = 0.082168f;
+    d.mallet_hard.value = 0.984528f;
+    d.mallet_alpha.value = 1.496586f;
+    d.mallet_damp.value = 16.050175f;
+    d.mallet_mass.value = 0.019917f;
+    d.strike_vel.value = 3.56916f;
+    d.amp_decay.value = 4.237258f;
+    d.transient.value = 0.f;
+
+    constexpr int step = 9600;
+    for(int i = 0; i < 6; ++i)
+    {
+      rig->hit(d.midi_key.value, 0, 127);
+      for(int remaining = step; remaining > 0; remaining -= Rig::frames)
+        rig->tick(std::min(remaining, Rig::frames));
+    }
+    auto energy = [&](int hit) {
+      double e = 0.;
+      for(int j = 48; j < 2880; ++j)
+      {
+        double y = rig->outL[hit * step + j];
+        e += y * y;
+      }
+      return e;
+    };
+    REQUIRE(energy(0) > 0.01);
+    for(int i = 1; i < 6; ++i)
+    {
+      const double ratio = std::sqrt(energy(i) / energy(0));
+      INFO("strike " << i + 1 << ", relative RMS " << ratio);
+      if(mode == kbm::Retrigger::Reset)
+        CHECK(std::abs(ratio - 1.) < 1e-5);
+      else if(mode == kbm::Retrigger::Damped)
+      {
+        CHECK(ratio > 0.6);
+        CHECK(ratio < 1.4);
+        CHECK(std::abs(ratio - 1.) > 0.001);
+      }
+      else if(i == 5)
+        CHECK(ratio < 0.35);
+    }
+  }
+}
+
+TEST_CASE("Kaboom smooths the retrigger seam without fading out the next beater",
+          "[synthimi][kaboom]")
+{
+  for(auto mode : {kbm::Retrigger::Reset, kbm::Retrigger::Damped})
+  {
+    auto rig = std::make_unique<Rig>();
+    auto& in = rig->kaboom.inputs;
+    in.retrigger_1.value = mode;
+    auto& d = in.s1;
+    d.midi_key.value = 35; // Isolate this voice: all eight default to key 36.
+    d.mallet_hard.value = 1.f;
+    d.mallet_mass.value = 0.002f;
+    d.amp_attack.value = 0.05f;
+    d.vel_amp.value = 1.f;
+    rig->hit(d.midi_key.value, 0, 10);
+    rig->tick(256);
+    rig->hit(d.midi_key.value, 53, 127);
+    rig->tick(256);
+    CHECK(std::abs(rig->l[53] - rig->l[52]) < 1e-6);
+    // The full contact ends in the first millisecond, long before the body.
+    const auto peak = *std::max_element(rig->l.begin() + 53, rig->l.begin() + 101);
+    CHECK(peak > 0.15);
+    CHECK(rig->kaboom.states[0].ampEnv.value < 0.1f);
+  }
+}
+
+TEST_CASE("Kaboom selects retrigger per pad and applies it to flam repeats",
+          "[synthimi][kaboom]")
+{
+  auto rig = std::make_unique<Rig>();
+  auto& in = rig->kaboom.inputs;
+  REQUIRE(in.retrigger_1.value == kbm::Retrigger::Reset);
+  in.retrigger_8.value = kbm::Retrigger::Damped;
+  in.s8.flam_count.value = 2;
+  in.s8.flam_time.value = 0.01f;
+  in.s8.flam_rand.value = 0.f;
+  rig->kaboom.process_message({7});
+  rig->tick(256);
+  auto& st = rig->kaboom.states[7];
+  CHECK(st.retrigger == kbm::Retrigger::Damped);
+  in.retrigger_8.value = kbm::Retrigger::Reset;
+  rig->tick(128);
+  CHECK(st.retrigger == kbm::Retrigger::Damped);
+  rig->tick(128);
+  CHECK(st.retrigger == kbm::Retrigger::Reset);
+  CHECK(st.fadeRemaining > 0);
 }

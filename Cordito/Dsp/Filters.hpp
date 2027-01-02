@@ -6,6 +6,7 @@
 // responses, and the interpolated delay line.
 
 #include <Cordito/Dsp/Common.hpp>
+#include <Dsp/Stiffness.hpp>
 
 namespace crd
 {
@@ -62,15 +63,7 @@ struct Allpass1
   }
 };
 
-//! The inharmonicity B of the stiff-string law f_n = n f0 sqrt((1 + B n^2) /
-//! (1 + B)), shared by the waveguide and the modes so that Stiffness is the
-//! same instrument in every engine. It grows with pitch, as along a piano
-//! (Fletcher, JASA 1964): at middle C, 4e-4 (a piano's) at Stiffness 0.2 and
-//! 0.01 (a bar's, partial 8 four semitones sharp) at 1.
-[[nodiscard]] inline double inharmonicity(double stiffness, double f0) noexcept
-{
-  return std::min(0.03, 0.01 * stiffness * stiffness * f0 / 261.63);
-}
+using synthimi::inharmonicity;
 
 //! The coefficient of M identical first-order allpasses that stretch a loop
 //! of fundamental f0 to inharmonicity B: Rauhala and Valimaki, "Dispersion
